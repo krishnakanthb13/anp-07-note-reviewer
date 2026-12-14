@@ -72,10 +72,16 @@ describe("buildInputSummary", () => {
       sortUntagged: true,
       monthyearNumber: "1-2024",
       overrideModified: false,
+      includeTags: "x,y",
+      excludeTags: "z",
     });
-    expect(out).toContain("Get Lucky!: true");
+    expect(out).toContain("Feeling Lucky!: true");
     expect(out).toContain("Number of Notes (Default:5): 9");
     expect(out).toContain("Month-Year: 1-2024");
+    expect(out).toContain("Include Tags: x,y");
+    expect(out).toContain("Exclude Tags: z");
+    expect(out).toContain("Override to Created Date: None");
+    expect(out).toContain("Sort by Untagged Notes first: true");
   });
 
   test("prints 'None' for falsy selections", () => {
@@ -85,8 +91,10 @@ describe("buildInputSummary", () => {
       sortUntagged: false,
       monthyearNumber: "",
       overrideModified: false,
+      includeTags: "",
+      excludeTags: "",
     });
-    expect(out.match(/None/g)).toHaveLength(5);
+    expect(out.match(/None/g)).toHaveLength(7);
   });
 
   // Regression (security W2): raw prompt text is escaped
@@ -115,6 +123,10 @@ describe("report text builders — Happy Path", () => {
     expect(out).toContain("{Notes Reviewer: Report");
     expect(out).toContain("**Step 1:**");
     expect(out).toContain("**Step 2:**");
+    expect(out).toContain("random selection (default 5 notes)");
+    expect(out).toContain("Include Tags");
+    expect(out).toContain("Exclude Tags");
+    expect(out).toContain("Sort by Untagged Notes first.");
   });
 
   test("daily-jot and insert reports keep their distinct step wording", () => {
@@ -133,6 +145,24 @@ describe("report text builders — Happy Path", () => {
     expect(insert).toContain("SUMMARY_SENTINEL");
     expect(insert).toContain("TABLE_SENTINEL");
     expect(daily).toContain("TABLE_SENTINEL");
+    // Shared Decide guidance: tag-only discard wording, no stale text.
+    for (const out of [daily, insert]) {
+      expect(out).toContain(
+        "this plugin only applies tags, it never deletes notes",
+      );
+      expect(out).toContain("Apply new tags instead of a decision");
+      expect(out).not.toContain("Delete the note permanently");
+      expect(out).not.toContain("manually add tags");
+    }
+    // Daily run line records the effective selection (default 5).
+    expect(daily).toContain("with random selection: 5 notes, untagged first.");
+    expect(
+      buildDailyJotReportText({
+        fDate: "DATE_SENTINEL",
+        markdownTable: "TABLE_SENTINEL",
+        numberOfNotes: "7",
+      }),
+    ).toContain("with random selection: 7 notes, untagged first.");
   });
 });
 
