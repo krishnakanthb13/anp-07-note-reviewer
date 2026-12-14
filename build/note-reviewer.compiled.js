@@ -35,7 +35,7 @@ var JOT_SETTING_NUMBER_OF_NOTES = "Jot Option [Number of Notes, Default: 5]";
 var DECIDE_SETTING_REPORT_TAGS = "Decide: Report Note Tag";
 var ALERT_CANCELLED = "Operation has been cancelled. Tata! Bye Bye! Cya!";
 var ALERT_WORKING = "Working on it... This may take a few minutes for large notebooks. The app might seem unresponsive but we're working on it.";
-var ALERT_INVALID_MONTH_YEAR = "Invalid Month-Year format. Please enter in the format 'M-YYYY' or 'MM-YYYY'. OR Just select Get Lucky! Checkbox.";
+var ALERT_INVALID_MONTH_YEAR = "Invalid Month-Year format. Please enter in the format 'M-YYYY' or 'MM-YYYY'. OR just select the 'I am feeling Lucky!' checkbox.";
 var ALERT_INVALID_NUMBER_OF_NOTES = "Invalid number of notes. Please enter a number between 5 and 25.";
 var ALERT_NOT_AMPLENOTE_URL = "Operation has been cancelled. As the Link is not a Amplenote note URL. Tata! Bye Bye! Cya!";
 var ALERT_NO_UUID_FOUND = "No UUID found in the URL.";
@@ -113,6 +113,24 @@ function filterByMonthYear(notes, monthYearInput, overrideModified) {
     const noteMonth = noteDate.getMonth() + 1;
     const noteYear = noteDate.getFullYear();
     return noteMonth === inputMonth && noteYear === inputYear;
+  });
+}
+function parseTagList(value) {
+  const parts = Array.isArray(value) ? value : (value || "").split(",");
+  return [...new Set(parts.map((tag) => String(tag).trim()).filter(Boolean))];
+}
+function filterByTags(notes, includeTags, excludeTags) {
+  const included = parseTagList(includeTags);
+  const excluded = parseTagList(excludeTags);
+  return notes.filter((note) => {
+    const tags = Array.isArray(note?.tags) ? note.tags : [];
+    if (included.length && !included.some((tag) => tags.includes(tag))) {
+      return false;
+    }
+    if (excluded.length && excluded.some((tag) => tags.includes(tag))) {
+      return false;
+    }
+    return true;
   });
 }
 function isValidMonthYear(input) {
@@ -248,25 +266,35 @@ function buildReportPrompt() {
   return {
     inputs: [
       {
-        label: "I am feeling Lucky!",
+        label: "I am feeling Lucky! \u2014 random notes from any month",
         type: "checkbox"
       },
       {
-        label: "How many Notes would you like to Review today? (Between: 5 - 25)",
+        label: "Month-Year for this Report (leave empty if Lucky is checked)",
+        placeholder: "e.g. 1-2024",
+        type: "string"
+      },
+      {
+        label: "Override to Created Date (Month-Year only; default: Last Modified)",
+        type: "checkbox"
+      },
+      {
+        label: "Include Tags (any of these; leave empty for all)",
+        type: "tags",
+        limit: 10
+      },
+      {
+        label: "Exclude Tags (skip notes with any of these)",
+        type: "tags",
+        limit: 10
+      },
+      {
+        label: "How many Notes would you like to Review today? (5 - 25)",
         placeholder: "Default: 5",
         type: "string"
       },
       {
-        label: "Sort by Untagged Notes.",
-        type: "checkbox"
-      },
-      {
-        label: "Type the Month-Year that you want the Report for! (Skip if the Get Lucky! is Selected!)",
-        placeholder: "Eg: 1-2024",
-        type: "string"
-      },
-      {
-        label: "Override to Created Date. (Default: Last Modified / Updated)",
+        label: "Sort by Untagged Notes first.",
         type: "checkbox"
       }
     ]
@@ -304,12 +332,13 @@ function buildDecidePrompt() {
   };
 }
 var SET_REPORT_TAG_PROMPT_TITLE = "Review: Decide >> Select tag(s) for notes Decide is allowed to run from";
-function buildSetReportTagPrompt() {
+function buildSetReportTagPrompt(currentTags = "") {
   return {
     inputs: [
       {
         label: "Select Tag(s) for the Containing Note (Eg: your Daily Jot tag) - leave empty for reports tag only",
         type: "tags",
+        value: currentTags,
         limit: 10
       }
     ]
@@ -332,15 +361,19 @@ function buildInputSummary(selections) {
     numberOfNotes,
     sortUntagged,
     monthyearNumber,
-    overrideModified
+    overrideModified,
+    includeTags,
+    excludeTags
   } = selections;
   return `
 > **Input Selections:**
-> - Get Lucky!: ${escapeMarkdownText(getLucky || "None")}.
-> - Number of Notes (Default:5): ${escapeMarkdownText(numberOfNotes || "None")}.
-> - Sort by Tags (Untagged first): ${escapeMarkdownText(sortUntagged || "None")}.
+> - Feeling Lucky!: ${escapeMarkdownText(getLucky || "None")}.
 > - Filter used on Month-Year: ${escapeMarkdownText(monthyearNumber || "None")}.
-> - Sort by Created Date: ${escapeMarkdownText(overrideModified || "None")}.
+> - Override to Created Date: ${escapeMarkdownText(overrideModified || "None")}.
+> - Include Tags: ${escapeMarkdownText(includeTags || "None")}.
+> - Exclude Tags: ${escapeMarkdownText(excludeTags || "None")}.
+> - Number of Notes (Default:5): ${escapeMarkdownText(numberOfNotes || "None")}.
+> - Sort by Untagged Notes first: ${escapeMarkdownText(sortUntagged || "None")}.
 `;
 }
 function buildAnalysisReportText({ fDate, dateField, markdownTable }) {
@@ -364,12 +397,13 @@ ${markdownTable}
 - <mark style="color:${MARK_COLOR_STEP};">**Step 2:**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Generate Note Report <mark style="color:${MARK_COLOR_STEP};">[Review: Report!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
     1. To generate the report, hover your mouse pointer at the end of this line and select the desired option from the pop-up menu.
         1. To create a list of notes for review, use the following options:
-            1. **Quick Start:** Click "I am feeling lucky!" for a random selection of 5 notes.
+            1. **Quick Start:** Check "I am feeling Lucky! \u2014 random notes from any month" for a random selection (default 5 notes).
             1. **Custom Report:**
+                1. Leave it unchecked and type a Month-Year from the Pivot Table (e.g. 1-2024).
+                1. Check "Override to Created Date (Month-Year only; default: Last Modified)" to judge the month by creation date instead of last modified date.
+                1. Optionally pick Include Tags (only notes carrying any of them) and/or Exclude Tags (skip notes carrying any of them).
                 1. Specify the desired number of notes (between 5 and 25).
-                1. Check "Sort by Untagged Notes" to prioritize untagged items.
-                1. Filter by month and year using the format from the Pivot Table.
-                1. Check "Override to Created Date" to view notes based on creation date instead of last modified date.
+                1. Check "Sort by Untagged Notes first." to prioritize untagged items.
 
 ${hLine}
 
@@ -377,22 +411,29 @@ ${hLine}
  
 `;
 }
-function buildDailyJotReportText({ fDate, markdownTable }) {
+function buildDecideGuidance(heading) {
+  return `- <mark style="color:${MARK_COLOR_STEP};">**${heading}**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Review and Categorize Notes <mark style="color:${MARK_COLOR_STEP};">[Review: Decide!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
+    1. **Review Each Note:** Click on each note link to access its content. Evaluate its importance and relevance.<!-- {"indent":2} -->
+        1. **Make a Decision:** Once reviewed, use the "Notes Reviewer: Decide!" button to select one of the following options:
+            1. **Keep:** Preserve the note for future reference.
+            1. **Discard:** Tag the note for later deletion \u2014 this plugin only applies tags, it never deletes notes.
+            1. **Review:** Flag the note for another review later.
+            1. **Add Tags (Optional):** Apply new tags instead of a decision; the note also gets the 3-moved tag.
+            1. **Provide Context:** Briefly explain your decision to help you remember the reasoning behind it in the future.
+        1. **Start with an Audit:** Begin by reviewing the audit log at the top of the page to track your progress.`;
+}
+function buildDailyJotReportText({
+  fDate,
+  markdownTable,
+  numberOfNotes = DEFAULT_NUMBER_OF_NOTES
+}) {
   const hLine = HORIZONTAL_LINE;
   return `
 ### *<mark>Expand to Read more: Details on [How to Use: List of Notes]</mark>* <!-- {"collapsed":true} -->
 
-> **Review: Report** - Run on <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>,
+> **Review: Report** - Run on <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with random selection: ${numberOfNotes} notes, untagged first.
 
-- <mark style="color:${MARK_COLOR_STEP};">**Next Step:**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Review and Categorize Notes <mark style="color:${MARK_COLOR_STEP};">[Review: Decide!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
-    1. **Review Each Note:** Click on each note link to access its content. Evaluate its importance and relevance.<!-- {"indent":2} -->
-        1. **Make a Decision:** Once reviewed, use the "Notes Reviewer: Decide!" button to select one of the following options:
-            1. **Keep:** Preserve the note for future reference.
-            1. **Discard:** Delete the note permanently.
-            1. **Review:** Flag the note for another review later.
-            1. **Add Tags (Optional):** If necessary, manually add tags to the note for better organization.
-            1. **Provide Context:** Briefly explain your decision to help you remember the reasoning behind it in the future.
-        1. **Start with an Audit:** Begin by reviewing the audit log at the top of the page to track your progress.
+${buildDecideGuidance("Next Step:")}
 
 ${hLine} 
 
@@ -410,15 +451,7 @@ function buildInsertReportText({ fDate, inputSummary, markdownTable }) {
 
 ${inputSummary}
 
-- <mark style="color:${MARK_COLOR_STEP};">**Step 3:**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Review and Categorize Notes <mark style="color:${MARK_COLOR_STEP};">[Review: Decide!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
-    1. **Review Each Note:** Click on each note link to access its content. Evaluate its importance and relevance.<!-- {"indent":2} -->
-        1. **Make a Decision:** Once reviewed, use the "Notes Reviewer: Decide!" button to select one of the following options:
-            1. **Keep:** Preserve the note for future reference.
-            1. **Discard:** Delete the note permanently.
-            1. **Review:** Flag the note for another review later.
-            1. **Add Tags (Optional):** If necessary, manually add tags to the note for better organization.
-            1. **Provide Context:** Briefly explain your decision to help you remember the reasoning behind it in the future.
-        1. **Start with an Audit:** Begin by reviewing the audit log at the top of the page to track your progress.
+${buildDecideGuidance("Step 3:")}
 
 ${hLine} 
 
@@ -548,7 +581,8 @@ async function reportDailyJot(app, noteHandle) {
   const currentDate = /* @__PURE__ */ new Date();
   const resultText = buildDailyJotReportText({
     fDate: currentDate,
-    markdownTable
+    markdownTable,
+    numberOfNotes
   });
   const jotNote = await findOrCreateNote(app, noteHandle);
   await insertContentIntoNote(app, jotNote.uuid, resultText);
@@ -575,10 +609,12 @@ async function insertReport(app) {
   alertUser(app, ALERT_WORKING);
   const [
     getLucky,
-    numberOfNotes,
-    sortUntagged,
     monthyearNumber,
-    overrideModified
+    overrideModified,
+    includeTags,
+    excludeTags,
+    numberOfNotes,
+    sortUntagged
   ] = result;
   const numberOfNotesInput = numberOfNotes || DEFAULT_NUMBER_OF_NOTES;
   if (!isValidMonthYear(monthyearNumber) && !getLucky) {
@@ -597,6 +633,7 @@ async function insertReport(app) {
   if (getLucky) {
     shuffleArray(notes);
   }
+  notes = filterByTags(notes, includeTags, excludeTags);
   if (sortUntagged) {
     sortByUntaggedFirst(notes);
   }
@@ -606,10 +643,12 @@ async function insertReport(app) {
   const currentDate = /* @__PURE__ */ new Date();
   const inputSummary = buildInputSummary({
     getLucky,
-    numberOfNotes,
+    numberOfNotes: numberOfNotesInput,
     sortUntagged,
     monthyearNumber,
-    overrideModified
+    overrideModified,
+    includeTags,
+    excludeTags
   });
   const resultText = buildInsertReportText({
     fDate: currentDate,
@@ -627,13 +666,33 @@ async function handleDecide(app, link) {
     await alertError(app, error);
   }
 }
-async function decideLink(app, link) {
+async function resolveDecideContext(app) {
   const reportNoteUUID = getContextNoteUUID(app);
   const allowedReportTags = parseAllowedReportTags(
     getDecideReportTagsSetting(app)
   );
   const reportNote = reportNoteUUID ? await findNoteByUuid(app, reportNoteUUID) : null;
-  if (!isReportNote(reportNote, allowedReportTags)) {
+  return {
+    reportNoteUUID,
+    allowedReportTags,
+    allowed: isReportNote(reportNote, allowedReportTags)
+  };
+}
+async function checkDecide(app, link) {
+  if (!isAmplenoteNoteUrl(link?.href || "")) {
+    return false;
+  }
+  try {
+    const { allowed } = await resolveDecideContext(app);
+    return allowed;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+}
+async function decideLink(app, link) {
+  const { reportNoteUUID, allowedReportTags, allowed } = await resolveDecideContext(app);
+  if (!allowed) {
     alertUser(app, buildNotReportNoteAlert(allowedReportTags));
     return;
   }
@@ -696,14 +755,15 @@ async function setReportTag(app) {
   const result = await promptUser(
     app,
     SET_REPORT_TAG_PROMPT_TITLE,
-    buildSetReportTagPrompt()
+    buildSetReportTagPrompt(getDecideReportTagsSetting(app) || "")
   );
-  if (!result) {
+  if (result === null || result === void 0) {
     alertUser(app, ALERT_CANCELLED);
     return;
   }
-  const [selectedTags] = result;
-  await setDecideReportTagsSetting(app, selectedTags || "");
+  const rawSelectedTags = Array.isArray(result) ? result[0] : result;
+  const selectedTags = Array.isArray(rawSelectedTags) ? rawSelectedTags.join(",") : rawSelectedTags || "";
+  await setDecideReportTagsSetting(app, selectedTags);
   alertUser(
     app,
     buildReportTagsUpdatedAlert(parseAllowedReportTags(selectedTags))
@@ -723,7 +783,13 @@ var plugin = {
     Report: handleInsertReport
   },
   linkOption: {
-    Decide: handleDecide
+    // check/run form: Amplenote only shows the Decide button on links
+    // inside a report note (0-reports or a configured tag); run keeps
+    // the same guard as a safeguard.
+    Decide: {
+      check: checkDecide,
+      run: handleDecide
+    }
   }
 };
 var note_reviewer_default = plugin;
