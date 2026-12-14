@@ -52,9 +52,10 @@ Invoke **Analyze** from the plugin actions menu. Choose **Note Created Date** or
 
 Open the report note and invoke **Report** on the `{Notes Reviewer: Report}` placeholder line:
 
-- **I'm feeling lucky** — random selection, or
-- uncheck it and type a **Month-Year** (`M-YYYY`, e.g. `1-2024`) to review that period.
-- Set how many notes (5–25, default 5), optionally **Sort by Untagged Notes** first, and optionally **Override to Created Date**.
+- **I'm feeling lucky** — random selection from any month, or
+- uncheck it and type a **Month-Year** (`M-YYYY`, e.g. `1-2024`) to review that period (optionally **Override to Created Date** to judge the month by creation date instead of last-modified).
+- Optionally **Include Tags** (only notes carrying any of them) and/or **Exclude Tags** (skip notes carrying any of them).
+- Set how many notes (5–25, default 5), and optionally **Sort by Untagged Notes** first.
 
 The selected notes are tagged `1-inbox` and inserted as a linked table. The daily-jot variant (**Report** from a daily jot note) skips the prompt and uses the configured Jot count with lucky + untagged-first ordering.
 
@@ -65,11 +66,11 @@ Hover any note link inside a report note and invoke **Decide**:
 - pick a decision (**Keep**, **Discard**, or **Review** — applied as the matching `2-keep` / `2-discard` / `2-review` tag after clearing previous reviewer tags), **or** apply completely new tags instead (the note then also gets the `3-moved` tag);
 - add a comment explaining why — it is appended with the decision as an audit line at the top of the containing report note.
 
-If the containing note has no allowed report tag, Decide alerts and aborts before prompting (see Configuration).
+The **Decide** button only appears on note links inside a note carrying an allowed report tag (see Configuration); the handler re-checks on invocation and aborts before prompting as a safeguard.
 
 ### 4. Allow Decide from other notes (app option `Decide: Set Report Tag`)
 
-Run this once and pick tag(s) — e.g. your daily-jot tag — so Decide also works from links inside those notes (such as daily-jot reports).
+Run this to pick tag(s) — e.g. your daily-jot tag — so Decide also works from links inside those notes (such as daily-jot reports). Reopening it pre-selects your saved tags, so removing one is just deselecting it.
 
 ## ⚙️ Configuration
 

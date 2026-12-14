@@ -30,7 +30,7 @@ Single source for tag strings (`TAG_REPORTS`, …), `REVIEW_TAGS` (removal list,
 
 ### `lib/utils/` (pure — no `app` calls)
 
-- **`noteUtils.js`**: `intersectByUuid`, in-place Fisher–Yates `shuffleArray`, stable untagged-first `sortByUntaggedFirst` (null-safe tags), `limitNotes`, `filterByMonthYear` (created-date override), month/count validators, `isAmplenoteNoteUrl`, `parseAllowedReportTags` (reports tag always first, configured tags deduped after), `isReportNote(note, allowedTags)`, `escapeMarkdownText` (`\ [ ] <`), `extractUuidFromUrl`.
+- **`noteUtils.js`**: `intersectByUuid`, in-place Fisher–Yates `shuffleArray`, stable untagged-first `sortByUntaggedFirst` (null-safe tags), `limitNotes`, `filterByMonthYear` (created-date override), `filterByTags`/`parseTagList` (include-any/exclude-any), month/count validators, `isAmplenoteNoteUrl`, `parseAllowedReportTags` (reports tag always first, configured tags deduped after), `isReportNote(note, allowedTags)`, `escapeMarkdownText` (`\ [ ] <`), `extractUuidFromUrl`.
 - **`dateUtils.js`**: `formatDateTime`, `formatAuditDate` (en-US numeric), `buildTimestampedNoteName` (`Notes_Reviewer_<YYMMDD>_<HHMMSS>`).
 - **`pivotTable.js`**: `buildPivotTable` (month→year→count matrix) and `generatePivotMarkdownTable`.
 - **`index.js`**: barrel re-exporting all of the above.
@@ -44,7 +44,7 @@ Single source for tag strings (`TAG_REPORTS`, …), `REVIEW_TAGS` (removal list,
 
 ### `lib/ui/` (pure string builders — no `app` calls)
 
-- **`prompts.js`**: title constants + prompt configs for Analyze (radio), Report (5 inputs), Decide (select/tags/string/text), and the report-tag picker (single `tags` input). Builders return fresh objects per call.
+- **`prompts.js`**: title constants + prompt configs for Analyze (radio), Report (7 inputs), Decide (select/tags/string/text), and the report-tag picker (single `tags` input, pre-filled with the currently saved setting via its `value`). Builders return fresh objects per call.
 - **`templates.js`**: `buildNotesMarkdownTable` (names escaped), `buildInputSummary` (values escaped), `buildAnalysisReportText`, `buildDailyJotReportText` ("Next Step" wording), `buildInsertReportText` ("Step 3" wording + summary) — the two Report templates are deliberately separate, preserving original copy — `buildAuditText` (comment/tags escaped; pre-built note link passed through unescaped to avoid double-escaping), and the two alert builders.
 
 ### `lib/features/` (thin orchestrators, error-boundary wrapped)
@@ -52,11 +52,11 @@ Single source for tag strings (`TAG_REPORTS`, …), `REVIEW_TAGS` (removal list,
 Each exported handler delegates to an internal function inside `try/catch → alertError`, preserving the original step order:
 
 - **`analyze.js` — `handleAnalyze`**: prompt (created/updated) → working alert → fetch reviewable notes → pivot → timestamped report note (`0-reports` tag) with instructions for Step 2.
-- **`insertReport.js` — `handleInsertReport`**: prompt → working alert → validate month-year (unless lucky) and count (5–25) → fetch → month-year filter (strict `getLucky === false` guard) → shuffle → untagged-first sort → limit → inbox-tag → `replaceSelection` with table.
+- **`insertReport.js` — `handleInsertReport`**: prompt → working alert → validate month-year (unless lucky) and count (5–25) → fetch → month-year filter (strict `getLucky === false` guard) → tag include/exclude filter → shuffle → untagged-first sort → limit → inbox-tag → `replaceSelection` with table.
 - **`dailyJotReport.js` — `handleDailyJotReport`**: no prompt; count from the Jot setting sanitized to a positive int (fallback 5) → fetch → shuffle → untagged-first → limit → inbox-tag → insert table into the jot note (find-or-create).
-- **`decide.js` — `handleDecide`**: **report-tag guard first** (context note lookup; abort with allowed-tags alert before prompting) → prompt → decision-vs-tags conflict check → Amplenote-URL allowlist → UUID extraction (abort if absent) → **target-existence pre-check** (abort before any mutation) → apply tags → audit line into the containing note.
+- **`decide.js` — `checkDecide` / `handleDecide`**: `checkDecide` (the linkOption `check`) shows the Decide button only on Amplenote note links inside a report-tagged note, failing closed (hidden) on lookup errors; `handleDecide` re-runs the same **report-tag guard first** (context note lookup; abort with allowed-tags alert before prompting) → prompt → decision-vs-tags conflict check → Amplenote-URL allowlist → UUID extraction (abort if absent) → **target-existence pre-check** (abort before any mutation) → apply tags → audit line into the containing note.
 - **`setReportTag.js` — `handleSetDecideReportTag`**: tags prompt → `setSetting("Decide: Report Note Tag", csv)` → confirmation alert listing the effective (union) allowed tags.
-- **`index.js`**: barrel re-exporting all five handlers.
+- **`index.js`**: barrel re-exporting all five handlers plus `checkDecide`.
 
 ---
 
