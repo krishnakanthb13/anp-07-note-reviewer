@@ -66,6 +66,9 @@ function makeNotes() {
 }
 
 // Factory: only app.* methods the insertText Report flow calls.
+// promptResult is positional in buildReportPrompt order:
+// [lucky, monthYear, overrideModified, includeTags, excludeTags,
+//  numberOfNotes, sortUntagged]
 function makeApp(overrides = {}) {
   const notes = makeNotes();
   const byTag = notes.filter((n) => n.uuid !== U(6));
@@ -76,7 +79,7 @@ function makeApp(overrides = {}) {
       .mockResolvedValue(
         "promptResult" in overrides
           ? overrides.promptResult
-          : [true, "5", false, "", false],
+          : [true, "", false, "", "", "5", false],
       ),
     alert: jest.fn().mockResolvedValue(undefined),
     filterNotes: overrides.filterRejects
@@ -121,11 +124,11 @@ afterEach(() => jest.restoreAllMocks());
 
 describe("handleInsertReport — Happy Path", () => {
   test("lucky: prompts with report title, tags inbox (untagged first), replaces selection", async () => {
-    const app = makeApp({ promptResult: [true, "5", true, "", false] });
+    const app = makeApp({ promptResult: [true, "", false, "", "", "5", true] });
     await handleInsertReport(app);
 
     expect(app.prompt.mock.calls[0][0]).toBe(REPORT_PROMPT_TITLE);
-    expect(app.prompt.mock.calls[0][1].inputs).toHaveLength(5);
+    expect(app.prompt.mock.calls[0][1].inputs).toHaveLength(7);
 
     const uuids = taggedUuids(app);
     expect(uuids).toHaveLength(5);
@@ -136,13 +139,15 @@ describe("handleInsertReport — Happy Path", () => {
 
     const text = app.context.replaceSelection.mock.calls[0][0];
     expect(text).toContain("**Input Selections:**");
-    expect(text).toContain("Get Lucky!: true");
+    expect(text).toContain("Feeling Lucky!: true");
     expect(text).toContain("| Notes | Created_On | Updated_On | Tags |");
     expect(text).toContain("**Step 3:**");
   });
 
   test("month-year (updated): tags only notes updated in that month", async () => {
-    const app = makeApp({ promptResult: [false, "5", false, "1-2024", false] });
+    const app = makeApp({
+      promptResult: [false, "1-2024", false, "", "", "5", false],
+    });
     await handleInsertReport(app);
     expect(new Set(taggedUuids(app))).toEqual(new Set([U(1), U(4)]));
     const text = app.context.replaceSelection.mock.calls[0][0];
@@ -150,16 +155,63 @@ describe("handleInsertReport — Happy Path", () => {
   });
 
   test("month-year with override: filters by created date", async () => {
-    const app = makeApp({ promptResult: [false, "5", false, "2-2024", true] });
+    const app = makeApp({
+      promptResult: [false, "2-2024", true, "", "", "5", false],
+    });
     await handleInsertReport(app);
     expect(taggedUuids(app)).toEqual([U(3)]);
+  });
+});
+
+describe("handleInsertReport — Tag include/exclude filters", () => {
+  test("include ANY: only notes carrying an included tag are selected (lucky)", async () => {
+    const app = makeApp({
+      promptResult: [true, "", false, "x", "", "5", false],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(2)]));
+    const text = app.context.replaceSelection.mock.calls[0][0];
+    expect(text).toContain("Include Tags: x");
+    expect(text).toContain("Exclude Tags: None");
+  });
+
+  test("include ANY with multiple tags: notes with any one of them", async () => {
+    const app = makeApp({
+      promptResult: [true, "", false, "x,y", "", "5", false],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(2), U(4)]));
+  });
+
+  test("exclude: notes carrying any excluded tag are skipped (lucky)", async () => {
+    const app = makeApp({
+      promptResult: [true, "", false, "", "x,y,z", "5", false],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(1), U(3), U(7)]));
+  });
+
+  test("exclude wins over include for a note carrying both", async () => {
+    const app = makeApp({
+      promptResult: [true, "", false, "x,y", "y", "5", false],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(2)]));
+  });
+
+  test("tag filter combines with the month-year filter", async () => {
+    const app = makeApp({
+      promptResult: [false, "1-2024", false, "y", "", "5", false],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(4)]));
   });
 });
 
 describe("handleInsertReport — Error Handling", () => {
   test("invalid month-year aborts before fetching", async () => {
     const app = makeApp({
-      promptResult: [false, "5", false, "13-2024", false],
+      promptResult: [false, "13-2024", false, "", "", "5", false],
     });
     await handleInsertReport(app);
     expect(app.alert).toHaveBeenCalledWith(ALERT_WORKING);
@@ -169,7 +221,9 @@ describe("handleInsertReport — Error Handling", () => {
   });
 
   test("invalid count aborts before fetching", async () => {
-    const app = makeApp({ promptResult: [true, "3", false, "", false] });
+    const app = makeApp({
+      promptResult: [true, "", false, "", "", "3", false],
+    });
     await handleInsertReport(app);
     expect(app.alert).toHaveBeenCalledWith(ALERT_INVALID_NUMBER_OF_NOTES);
     expect(app.filterNotes).not.toHaveBeenCalled();
@@ -177,14 +231,18 @@ describe("handleInsertReport — Error Handling", () => {
 
   // Regression (refactor #5): 20/21/25 accepted, 4/26 rejected
   test.each(["20", "21", "25"])("accepts count %s", async (count) => {
-    const app = makeApp({ promptResult: [true, count, false, "", false] });
+    const app = makeApp({
+      promptResult: [true, "", false, "", "", count, false],
+    });
     await handleInsertReport(app);
     expect(app.alert).not.toHaveBeenCalledWith(ALERT_INVALID_NUMBER_OF_NOTES);
     expect(app.context.replaceSelection).toHaveBeenCalledTimes(1);
   });
 
   test.each(["4", "26"])("rejects count %s", async (count) => {
-    const app = makeApp({ promptResult: [true, count, false, "", false] });
+    const app = makeApp({
+      promptResult: [true, "", false, "", "", count, false],
+    });
     await handleInsertReport(app);
     expect(app.alert).toHaveBeenCalledWith(ALERT_INVALID_NUMBER_OF_NOTES);
     expect(app.context.replaceSelection).not.toHaveBeenCalled();
@@ -202,7 +260,9 @@ describe("handleInsertReport — Edge Cases", () => {
 
   // Regression (security W2): unvalidated month-year (lucky path) is escaped in summary
   test("escapes crafted month-year text in the input summary", async () => {
-    const app = makeApp({ promptResult: [true, "5", false, "x](bad)", false] });
+    const app = makeApp({
+      promptResult: [true, "x](bad)", false, "", "", "5", false],
+    });
     await handleInsertReport(app);
     const text = app.context.replaceSelection.mock.calls[0][0];
     expect(text).toContain("x\\](bad)");

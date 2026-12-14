@@ -5,6 +5,8 @@ import {
   sortByUntaggedFirst,
   limitNotes,
   filterByMonthYear,
+  parseTagList,
+  filterByTags,
   isValidMonthYear,
   isValidNotesCount,
   isAmplenoteNoteUrl,
@@ -132,6 +134,53 @@ describe("filterByMonthYear", () => {
   test("returns [] for no matches and for malformed input", () => {
     expect(filterByMonthYear(notes, "3-2024", false)).toEqual([]);
     expect(filterByMonthYear(notes, "abc", false)).toEqual([]);
+  });
+});
+
+describe("parseTagList", () => {
+  test("splits comma-separated string, trims, drops empties, dedupes", () => {
+    expect(parseTagList("a, b,,a, c ")).toEqual(["a", "b", "c"]);
+  });
+
+  test("accepts an array of tag strings", () => {
+    expect(parseTagList(["x", " y ", ""])).toEqual(["x", "y"]);
+  });
+
+  test("empty/missing values yield an empty list", () => {
+    expect(parseTagList("")).toEqual([]);
+    expect(parseTagList(null)).toEqual([]);
+    expect(parseTagList(undefined)).toEqual([]);
+  });
+});
+
+describe("filterByTags", () => {
+  const notes = [
+    n("1", { tags: ["x"] }),
+    n("2", { tags: ["y", "z"] }),
+    n("3", { tags: [] }),
+    n("4", {}),
+    n("5", { tags: null }),
+  ];
+  const ids = (list) => list.map((x) => x.uuid);
+
+  test("include ANY: keeps notes carrying at least one included tag", () => {
+    expect(ids(filterByTags(notes, "x,y", ""))).toEqual(["1", "2"]);
+  });
+
+  test("empty include imposes no restriction", () => {
+    expect(ids(filterByTags(notes, "", ""))).toEqual(["1", "2", "3", "4", "5"]);
+  });
+
+  test("exclude: drops notes carrying any excluded tag, keeps untagged/missing-tags notes", () => {
+    expect(ids(filterByTags(notes, "", "z"))).toEqual(["1", "3", "4", "5"]);
+  });
+
+  test("exclude wins over include when a note carries both", () => {
+    expect(ids(filterByTags(notes, "x,y", "y"))).toEqual(["1"]);
+  });
+
+  test("accepts array inputs", () => {
+    expect(ids(filterByTags(notes, ["x"], []))).toEqual(["1"]);
   });
 });
 

@@ -38,17 +38,28 @@ describe("buildAnalyzePrompt — Happy Path", () => {
 });
 
 describe("buildReportPrompt — Happy Path", () => {
-  test("five inputs in order: checkbox, string, checkbox, string, checkbox", () => {
+  test("seven inputs in flow order: lucky, month-year, override, include, exclude, count, sort", () => {
     const cfg = buildReportPrompt();
     expect(cfg.inputs.map((i) => i.type)).toEqual([
       "checkbox",
       "string",
       "checkbox",
+      "tags",
+      "tags",
       "string",
       "checkbox",
     ]);
-    expect(cfg.inputs[1].placeholder).toBe("Default: 5");
-    expect(cfg.inputs[3].placeholder).toBe("Eg: 1-2024");
+    expect(cfg.inputs[0].label).toContain("random notes from any month");
+    expect(cfg.inputs[1].label).toContain("leave empty if Lucky is checked");
+    expect(cfg.inputs[1].placeholder).toBe("e.g. 1-2024");
+    expect(cfg.inputs[2].label).toContain("Month-Year only");
+    expect(cfg.inputs[3].label).toContain("Include Tags");
+    expect(cfg.inputs[3].limit).toBe(10);
+    expect(cfg.inputs[4].label).toContain("Exclude Tags");
+    expect(cfg.inputs[4].limit).toBe(10);
+    expect(cfg.inputs[5].label).toContain("(5 - 25)");
+    expect(cfg.inputs[5].placeholder).toBe("Default: 5");
+    expect(cfg.inputs[6].label).toContain("first");
   });
 });
 
@@ -78,6 +89,13 @@ describe("buildSetReportTagPrompt — Happy Path", () => {
     expect(cfg.inputs).toHaveLength(1);
     expect(cfg.inputs[0]).toMatchObject({ type: "tags", limit: 10 });
     expect(cfg.inputs[0].label).toContain("Daily Jot");
+  });
+
+  test("pre-fills the input with currently saved tags", () => {
+    expect(buildSetReportTagPrompt("daily,weekly").inputs[0].value).toBe(
+      "daily,weekly",
+    );
+    expect(buildSetReportTagPrompt().inputs[0].value).toBe("");
   });
 });
 
