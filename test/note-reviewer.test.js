@@ -3,7 +3,7 @@ import plugin from "../note-reviewer.js";
 import { handleAnalyze } from "../lib/features/analyze.js";
 import { handleDailyJotReport } from "../lib/features/dailyJotReport.js";
 import { handleInsertReport } from "../lib/features/insertReport.js";
-import { handleDecide } from "../lib/features/decide.js";
+import { handleDecide, checkDecide } from "../lib/features/decide.js";
 import { handleSetDecideReportTag } from "../lib/features/setReportTag.js";
 import { ALERT_CANCELLED } from "../lib/constants.js";
 
@@ -31,7 +31,12 @@ describe("plugin entry — wiring", () => {
     );
     expect(plugin.dailyJotOption["Report"]).toBe(handleDailyJotReport);
     expect(plugin.insertText["Report"]).toBe(handleInsertReport);
-    expect(plugin.linkOption["Decide"]).toBe(handleDecide);
+    expect(Object.keys(plugin.linkOption["Decide"]).sort()).toEqual([
+      "check",
+      "run",
+    ]);
+    expect(plugin.linkOption["Decide"].run).toBe(handleDecide);
+    expect(plugin.linkOption["Decide"].check).toBe(checkDecide);
   });
 });
 

@@ -8,7 +8,7 @@ import * as noteService from "../lib/api/noteService.js";
 import * as tagService from "../lib/api/tagService.js";
 import * as featuresBarrel from "../lib/features/index.js";
 import { handleAnalyze } from "../lib/features/analyze.js";
-import { handleDecide } from "../lib/features/decide.js";
+import { handleDecide, checkDecide } from "../lib/features/decide.js";
 
 describe("utils barrel", () => {
   test("re-exports exactly the utils public surface", () => {
@@ -19,6 +19,7 @@ describe("utils barrel", () => {
         "escapeMarkdownText",
         "extractUuidFromUrl",
         "filterByMonthYear",
+        "filterByTags",
         "formatAuditDate",
         "formatDateTime",
         "generatePivotMarkdownTable",
@@ -29,6 +30,7 @@ describe("utils barrel", () => {
         "isValidNotesCount",
         "limitNotes",
         "parseAllowedReportTags",
+        "parseTagList",
         "shuffleArray",
         "sortByUntaggedFirst",
       ].sort(),
@@ -40,6 +42,8 @@ describe("utils barrel", () => {
     expect(utilsBarrel.escapeMarkdownText).toBe(noteUtils.escapeMarkdownText);
     expect(utilsBarrel.formatDateTime).toBe(dateUtils.formatDateTime);
     expect(utilsBarrel.buildPivotTable).toBe(pivotTable.buildPivotTable);
+    expect(utilsBarrel.filterByTags).toBe(noteUtils.filterByTags);
+    expect(utilsBarrel.parseTagList).toBe(noteUtils.parseTagList);
   });
 });
 
@@ -76,9 +80,10 @@ describe("api barrel", () => {
 });
 
 describe("features barrel", () => {
-  test("re-exports all five handlers", () => {
+  test("re-exports all five handlers plus the Decide check", () => {
     expect(Object.keys(featuresBarrel).sort()).toEqual(
       [
+        "checkDecide",
         "handleAnalyze",
         "handleDailyJotReport",
         "handleDecide",
@@ -88,5 +93,6 @@ describe("features barrel", () => {
     );
     expect(featuresBarrel.handleAnalyze).toBe(handleAnalyze);
     expect(featuresBarrel.handleDecide).toBe(handleDecide);
+    expect(featuresBarrel.checkDecide).toBe(checkDecide);
   });
 });

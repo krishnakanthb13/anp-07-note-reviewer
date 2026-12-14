@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals";
-import { handleDecide } from "../lib/features/decide.js";
+import { handleDecide, checkDecide } from "../lib/features/decide.js";
 import { handleSetDecideReportTag } from "../lib/features/setReportTag.js";
 import { buildNotReportNoteAlert } from "../lib/ui/templates.js";
 import {
@@ -43,6 +43,7 @@ function makeApp(overrides = {}) {
     setSetting: jest.fn().mockResolvedValue(undefined),
     findNote: jest.fn(async (arg) => {
       if (arg.uuid === REPORT_UUID) {
+        if (overrides.contextRejects) throw new Error("context boom");
         return overrides.contextMissing
           ? null
           : { uuid: REPORT_UUID, name: "Report Note", tags: contextTags };
@@ -109,6 +110,41 @@ describe("handleDecide — report-note guard (Regression: tag checkpoint)", () =
     });
     await handleDecide(app, { href: TARGET_URL });
     expect(app.insertNoteContent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("checkDecide — linkOption visibility (check/run form)", () => {
+  test("visible on a note link inside a reports-tagged note", async () => {
+    const app = makeApp();
+    await expect(checkDecide(app, { href: TARGET_URL })).resolves.toBe(true);
+  });
+
+  test("hidden in a note without an allowed tag", async () => {
+    const app = makeApp({ contextTags: ["daily"] });
+    await expect(checkDecide(app, { href: TARGET_URL })).resolves.toBe(false);
+  });
+
+  test("visible in a note carrying a configured tag", async () => {
+    const app = makeApp({ contextTags: ["daily"], decideSetting: "daily" });
+    await expect(checkDecide(app, { href: TARGET_URL })).resolves.toBe(true);
+  });
+
+  test("hidden on a non-Amplenote link even in a report note, without lookup", async () => {
+    const app = makeApp();
+    await expect(
+      checkDecide(app, { href: "https://example.com/x" }),
+    ).resolves.toBe(false);
+    expect(app.findNote).not.toHaveBeenCalled();
+  });
+
+  test("hidden when the context note is missing", async () => {
+    const app = makeApp({ contextMissing: true });
+    await expect(checkDecide(app, { href: TARGET_URL })).resolves.toBe(false);
+  });
+
+  test("hidden (not thrown) when the context lookup rejects", async () => {
+    const app = makeApp({ contextRejects: true });
+    await expect(checkDecide(app, { href: TARGET_URL })).resolves.toBe(false);
   });
 });
 
