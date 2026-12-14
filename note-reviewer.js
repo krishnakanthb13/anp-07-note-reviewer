@@ -1,7 +1,7 @@
 import { handleAnalyze } from "./lib/features/analyze.js";
 import { handleDailyJotReport } from "./lib/features/dailyJotReport.js";
 import { handleInsertReport } from "./lib/features/insertReport.js";
-import { handleDecide } from "./lib/features/decide.js";
+import { handleDecide, checkDecide } from "./lib/features/decide.js";
 import { handleSetDecideReportTag } from "./lib/features/setReportTag.js";
 
 /**
@@ -24,7 +24,13 @@ const plugin = {
     Report: handleInsertReport,
   },
   linkOption: {
-    Decide: handleDecide,
+    // check/run form: Amplenote only shows the Decide button on links
+    // inside a report note (0-reports or a configured tag); run keeps
+    // the same guard as a safeguard.
+    Decide: {
+      check: checkDecide,
+      run: handleDecide,
+    },
   },
 };
 
