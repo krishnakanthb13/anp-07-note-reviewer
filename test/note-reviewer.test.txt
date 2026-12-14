@@ -1,0 +1,54 @@
+Test Report — note-reviewer (anp-07-note-reviewer)
+Date: 2026-12-14
+Runner: Jest (node --experimental-vm-modules, ESM) — npx jest "anp-07-note-reviewer/test" --verbose
+
+Metric              Result
+-------------------- --------------------------------------------
+Total test suites    16 passed, 16 total
+Total tests          160
+Passed               160
+Failed               0
+Skipped              0
+Confidence Score     9/10
+Regression Coverage  Yes
+
+Suite breakdown (tests per file):
+  constants.test.js         14
+  dateUtils.test.js          6
+  noteUtils.test.js         30
+  pivotTable.test.js         6
+  dialogService.test.js     15
+  noteService.test.js        9
+  tagService.test.js         9
+  prompts.test.js            7
+  templates.test.js         12
+  analyze.test.js            4
+  dailyJotReport.test.js     8
+  insertReport.test.js      13
+  decide.test.js            15
+  setReportTag.test.js       4
+  note-reviewer.test.js      3
+  barrels.test.js            5
+
+Coverage by type:
+  Happy Path   — every exported function/handler with standard inputs
+  Edge Cases   — null/undefined/empty, boundaries (counts 4/5/25/26, months 0/1/12/13), missing settings, malformed URLs
+  Error Handling — invalid prompt inputs, filter/find rejections routed to alertError, failed setSetting keeps old cache
+  Regression   — labeled cases for prior-phase fixes (see .md report)
+
+Regression cases verified:
+  - Untagged-first sort comparator (refactor #4)
+  - Notes-count pattern accepts 20/21/25 (refactor #5)
+  - Garbage jot setting falls back to 5 (refactor #6)
+  - Decide no-UUID abort, no tag mutations (refactor #1)
+  - Decide missing-target abort before mutations (refactor #2)
+  - Handler try/catch alertError, setSetting cache-on-success (#3)
+  - findOrCreateNote null re-lookup fallback (refactor #8)
+  - Markdown escaping of note names/comments/tags (security W1/W2)
+  - Decide tag picker -> settings mirror enables Decide (integration)
+  - Decide report-note tag guard (0-reports + configured tags)
+
+Notes:
+  - No jest suite existed for this plugin before this phase; all files generated new (mock-only, no live Amplenote integration) — hence 9/10.
+  - Raw output: note-reviewer.test.log. Rich report: note-reviewer.test.md.
+  - Reminder: commit the test/ directory — it is the source of truth for verification before bundling.
