@@ -34,17 +34,29 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-// Order matters: the failure and pre-fill tests run while the
-// dialogService mirror is unset (no successful save has happened yet).
 describe("handleSetDecideReportTag — Error Handling (Regression refactor #3)", () => {
-  test("setSetting rejection is alerted, not thrown, and does not poison the cache", async () => {
+  test("setSetting rejection is alerted, not thrown, and does not write through", async () => {
     const app = makeApp({
       promptResult: "daily",
       setSettingRejects: "set boom",
     });
     await expect(handleSetDecideReportTag(app)).resolves.toBeUndefined();
-    expect(app.alert).toHaveBeenLastCalledWith("Operation failed: set boom");
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
     expect(getDecideReportTagsSetting(app)).toBeUndefined();
+    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBeUndefined();
+  });
+
+  // Regression (BUG-05): missing persistence must not be reported as success
+  test("missing setSetting shows an error and does not fake a save", async () => {
+    const app = makeApp({ promptResult: "daily" });
+    delete app.setSetting;
+    await expect(handleSetDecideReportTag(app)).resolves.toBeUndefined();
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
+    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBeUndefined();
   });
 });
 
@@ -67,20 +79,31 @@ describe("handleSetDecideReportTag — pre-filled picker", () => {
 describe("handleSetDecideReportTag — Edge Cases", () => {
   test("cancelled prompt aborts without saving", async () => {
     const app = makeApp({ promptResult: null });
-    await handleSetDecideReportTag(app);
+    // Regression (BUG-11): the cancel alert is awaited, so a rejecting
+    // app.alert routes to alertError instead of an unhandled rejection.
+    app.alert = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("alert boom"))
+      .mockResolvedValue(undefined);
+    await expect(handleSetDecideReportTag(app)).resolves.toBeUndefined();
     expect(app.alert).toHaveBeenCalledWith(ALERT_CANCELLED);
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
     expect(app.setSetting).not.toHaveBeenCalled();
   });
 });
 
 describe("handleSetDecideReportTag — Happy Path", () => {
-  test("saves picked tags and confirms the effective allowed list", async () => {
+  test("saves picked tags, writes through, and confirms the effective list", async () => {
     const app = makeApp({ promptResult: "daily,weekly" });
     await handleSetDecideReportTag(app);
     expect(app.setSetting).toHaveBeenCalledWith(
       DECIDE_SETTING_REPORT_TAGS,
       "daily,weekly",
     );
+    // Regression (BUG-05): the value is immediately visible in app.settings
+    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBe("daily,weekly");
     expect(app.alert).toHaveBeenCalledWith(
       `Decide can now run from notes tagged with: ${TAG_REPORTS}, daily, weekly.`,
     );
@@ -90,6 +113,7 @@ describe("handleSetDecideReportTag — Happy Path", () => {
     const app = makeApp({ promptResult: "" });
     await handleSetDecideReportTag(app);
     expect(app.setSetting).toHaveBeenCalledWith(DECIDE_SETTING_REPORT_TAGS, "");
+    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBe("");
     expect(app.alert).toHaveBeenCalledWith(
       `Decide can now run from notes tagged with: ${TAG_REPORTS}.`,
     );

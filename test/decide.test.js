@@ -1,12 +1,17 @@
 import { jest } from "@jest/globals";
 import { handleDecide, checkDecide } from "../lib/features/decide.js";
 import { handleSetDecideReportTag } from "../lib/features/setReportTag.js";
-import { buildNotReportNoteAlert } from "../lib/ui/templates.js";
+import {
+  buildNotReportNoteAlert,
+  buildTagFailureAlert,
+} from "../lib/ui/templates.js";
 import {
   ALERT_CANCELLED,
   ALERT_DECISION_WITH_TAGS,
+  ALERT_NO_DECISION,
   ALERT_NOT_AMPLENOTE_URL,
   ALERT_NO_UUID_FOUND,
+  ALERT_TARGET_IS_REPORT,
   ALERT_TARGET_NOT_FOUND,
   DECIDE_SETTING_REPORT_TAGS,
   NOTE_URL_PREFIX,
@@ -19,9 +24,9 @@ const U = (n) => `0000000${n}-1111-2222-3333-44444444444${n}`;
 const TARGET_UUID = U(2);
 const TARGET_URL = `${NOTE_URL_PREFIX}${TARGET_UUID}`;
 const REPORT_UUID = "report-uuid";
+const removals = (uuid) => REVIEW_TAGS.map((t) => ["remove", uuid, t]);
 
 // Factory: only app.* methods the Decide flow (and picker) call.
-// setSetting deliberately does NOT update app.settings (documented lag).
 function makeApp(overrides = {}) {
   const calls = [];
   const contextTags = overrides.contextTags ?? [TAG_REPORTS];
@@ -54,17 +59,23 @@ function makeApp(overrides = {}) {
           ? null
           : {
               uuid: TARGET_UUID,
-              name: overrides.targetName ?? "Beta",
-              tags: ["x"],
+              name: "targetName" in overrides ? overrides.targetName : "Beta",
+              tags: overrides.targetTags ?? ["x"],
             };
       }
       return { uuid: arg.uuid, name: "Other", tags: [] };
     }),
     addNoteTag: jest.fn(async (arg, tag) => {
       calls.push(["add", arg.uuid, tag]);
+      return typeof overrides.addResult === "function"
+        ? overrides.addResult(tag)
+        : (overrides.addResult ?? true);
     }),
     removeNoteTag: jest.fn(async (arg, tag) => {
       calls.push(["remove", arg.uuid, tag]);
+      return typeof overrides.removeResult === "function"
+        ? overrides.removeResult(tag)
+        : (overrides.removeResult ?? true);
     }),
     insertNoteContent: jest.fn(async () => {}),
   };
@@ -156,7 +167,7 @@ describe("handleDecide — Happy Path", () => {
     await handleDecide(app, { href: TARGET_URL });
 
     expect(app.calls).toEqual([
-      ...REVIEW_TAGS.map((t) => ["remove", TARGET_UUID, t]),
+      ...removals(TARGET_UUID),
       ["add", TARGET_UUID, TAG_KEEP],
     ]);
 
@@ -170,12 +181,13 @@ describe("handleDecide — Happy Path", () => {
     expect(text).toContain("looks good");
   });
 
-  test("multi tags: adds each tag plus moved tag, no removals", async () => {
+  test("multi tags: replaces review tags, adds each tag plus moved tag", async () => {
     const app = makeApp({
       promptResult: ["", "alpha, beta", "", "retagging"],
     });
     await handleDecide(app, { href: TARGET_URL });
     expect(app.calls).toEqual([
+      ...removals(TARGET_UUID),
       ["add", TARGET_UUID, "alpha"],
       ["add", TARGET_UUID, "beta"],
       ["add", TARGET_UUID, "-reports/-notes-reviewer/3-moved"],
@@ -183,23 +195,49 @@ describe("handleDecide — Happy Path", () => {
     expect(app.insertNoteContent).toHaveBeenCalledTimes(1);
   });
 
-  test("single tag: adds tag plus moved tag", async () => {
+  test("single tag: replaces review tags, adds tag plus moved tag", async () => {
     const app = makeApp({ promptResult: ["", "", "solo", "one tag"] });
     await handleDecide(app, { href: TARGET_URL });
     expect(app.calls).toEqual([
+      ...removals(TARGET_UUID),
       ["add", TARGET_UUID, "solo"],
+      ["add", TARGET_UUID, "-reports/-notes-reviewer/3-moved"],
+    ]);
+  });
+
+  // Regression (BUG-01): the explicit no-decision option enables the retag path
+  test("no-decision select value + tags retags the note", async () => {
+    const app = makeApp({ promptResult: ["", "", "solo", ""] });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_DECISION_WITH_TAGS);
+    expect(app.calls).toEqual([
+      ...removals(TARGET_UUID),
+      ["add", TARGET_UUID, "solo"],
+      ["add", TARGET_UUID, "-reports/-notes-reviewer/3-moved"],
+    ]);
+  });
+
+  // Regression (BUG-10): array-shaped prompt results are accepted
+  test("array-shaped multi tag input is normalized", async () => {
+    const app = makeApp({ promptResult: ["", ["a", "b"], "", ""] });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.calls).toEqual([
+      ...removals(TARGET_UUID),
+      ["add", TARGET_UUID, "a"],
+      ["add", TARGET_UUID, "b"],
       ["add", TARGET_UUID, "-reports/-notes-reviewer/3-moved"],
     ]);
   });
 });
 
 describe("handleDecide — Error Handling", () => {
-  test("cancelled prompt aborts after guard, no tag calls", async () => {
+  // Validation now runs before the prompt: the target is looked up first.
+  test("cancelled prompt aborts after guard + target lookup, no tag calls", async () => {
     const app = makeApp({ promptResult: null });
     await handleDecide(app, { href: TARGET_URL });
     expect(app.alert).toHaveBeenCalledWith(ALERT_CANCELLED);
     expect(app.calls).toEqual([]);
-    expect(app.findNote).toHaveBeenCalledTimes(1); // guard lookup only
+    expect(app.findNote).toHaveBeenCalledTimes(2); // context + target
   });
 
   test("decision plus tags conflict aborts before any mutation", async () => {
@@ -212,12 +250,13 @@ describe("handleDecide — Error Handling", () => {
     expect(app.insertNoteContent).not.toHaveBeenCalled();
   });
 
-  test("non-Amplenote link aborts before target lookup", async () => {
+  test("non-Amplenote link aborts before target lookup or prompt", async () => {
     const app = makeApp();
     await handleDecide(app, { href: "https://example.com/notes/abc" });
     expect(app.alert).toHaveBeenLastCalledWith(ALERT_NOT_AMPLENOTE_URL);
     expect(app.calls).toEqual([]);
     expect(app.findNote).toHaveBeenCalledTimes(1); // guard only
+    expect(app.prompt).not.toHaveBeenCalled();
   });
 
   // Regression (refactor #1): no-UUID must abort, not continue with ""
@@ -233,12 +272,13 @@ describe("handleDecide — Error Handling", () => {
     expect(app.insertNoteContent).not.toHaveBeenCalled();
   });
 
-  // Regression (refactor #2): missing target must abort before mutations
-  test("missing target note aborts before any tag mutation", async () => {
+  // Regression (refactor #2): missing target must abort before prompting
+  test("missing target note aborts before prompting or any tag mutation", async () => {
     const app = makeApp({ targetMissing: true });
     await handleDecide(app, { href: TARGET_URL });
     expect(app.alert).toHaveBeenLastCalledWith(ALERT_TARGET_NOT_FOUND);
     expect(app.calls).toEqual([]);
+    expect(app.prompt).not.toHaveBeenCalled();
     expect(app.insertNoteContent).not.toHaveBeenCalled();
   });
 
@@ -248,7 +288,37 @@ describe("handleDecide — Error Handling", () => {
     await expect(
       handleDecide(app, { href: TARGET_URL }),
     ).resolves.toBeUndefined();
-    expect(app.alert).toHaveBeenLastCalledWith("Operation failed: find boom");
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
+    expect(app.calls).toEqual([]);
+  });
+
+  // Regression (EDGE-13): deciding on a report note is refused
+  test("target that is a report note is refused before prompting", async () => {
+    const app = makeApp({ targetTags: [TAG_REPORTS] });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.alert).toHaveBeenLastCalledWith(ALERT_TARGET_IS_REPORT);
+    expect(app.prompt).not.toHaveBeenCalled();
+    expect(app.calls).toEqual([]);
+  });
+
+  // Regression (BUG-12): submitting nothing aborts instead of writing an empty audit
+  test("empty decision and empty tags abort without an audit line", async () => {
+    const app = makeApp({ promptResult: ["", "", "", ""] });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.alert).toHaveBeenLastCalledWith(ALERT_NO_DECISION);
+    expect(app.calls).toEqual([]);
+    expect(app.insertNoteContent).not.toHaveBeenCalled();
+  });
+
+  // Regression (BUG-01): only the three decision tags are accepted
+  test("an unknown decision value is treated as no decision", async () => {
+    const app = makeApp({
+      promptResult: ["Keep - Review Completed!", "", "", ""],
+    });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.alert).toHaveBeenLastCalledWith(ALERT_NO_DECISION);
     expect(app.calls).toEqual([]);
   });
 });
@@ -265,12 +335,55 @@ describe("handleDecide — Regression (security W1/W2 escaping)", () => {
     expect(text).toContain(`](https://www.amplenote.com/notes/${TARGET_UUID})`);
     expect(text).toContain("x \\](bad) \\<i>");
   });
+
+  test("a null target name falls back to 'Untitled Note'", async () => {
+    const app = makeApp({ targetName: null });
+    await handleDecide(app, { href: TARGET_URL });
+    const text = app.insertNoteContent.mock.calls[0][1];
+    expect(text).toContain("[Untitled Note](");
+  });
+
+  test("multi-line comments stay on the audit line", async () => {
+    const app = makeApp({
+      promptResult: [TAG_KEEP, "", "", "line1\nline2"],
+    });
+    await handleDecide(app, { href: TARGET_URL });
+    const text = app.insertNoteContent.mock.calls[0][1];
+    expect(text).toContain("line1 line2");
+  });
 });
 
-// MUST RUN LAST in this file: populates the dialogService settings mirror,
-// which then (by design) takes precedence over app.settings for later calls.
-describe("integration — picker-set tag enables Decide (settings mirror)", () => {
-  test("tag picked via Set Report Tag works in Decide despite stale app.settings", async () => {
+describe("handleDecide — tag failures (BUG-17)", () => {
+  test("warns about failed tags; no audit when nothing applied, audit lists only added tags on partial failure", async () => {
+    // Total failure: the decision tag itself could not be added, so no
+    // audit line claiming "tag: [] was/were added" is written.
+    const app = makeApp({
+      addResult: (tag) => tag !== TAG_KEEP,
+    });
+    await handleDecide(app, { href: TARGET_URL });
+    expect(app.alert).toHaveBeenCalledWith(buildTagFailureAlert([TAG_KEEP]));
+    expect(app.insertNoteContent).not.toHaveBeenCalled();
+
+    // Partial failure: one retag succeeds, one fails — the audit is
+    // still written, listing only the tags that were actually added.
+    const partial = makeApp({
+      promptResult: ["", "goodtag,badtag", "", ""],
+      addResult: (tag) => tag !== "badtag",
+    });
+    await handleDecide(partial, { href: TARGET_URL });
+    expect(partial.alert).toHaveBeenCalledWith(
+      buildTagFailureAlert(["badtag"]),
+    );
+    expect(partial.insertNoteContent).toHaveBeenCalledTimes(1);
+    const auditText = partial.insertNoteContent.mock.calls[0][1];
+    expect(auditText).toContain("goodtag");
+    expect(auditText).not.toContain("badtag");
+  });
+});
+
+// MUST RUN LAST in this file: it exercises the picker → Decide settings path.
+describe("integration — picker-set tag enables Decide", () => {
+  test("tag picked via Set Report Tag works in Decide via write-through settings", async () => {
     const app = makeApp({ contextTags: ["daily"] });
     app.prompt
       .mockReset()
@@ -282,8 +395,8 @@ describe("integration — picker-set tag enables Decide (settings mirror)", () =
       DECIDE_SETTING_REPORT_TAGS,
       "daily",
     );
-    // app.settings intentionally NOT updated by the mock (documented lag)
-    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBeUndefined();
+    // Regression (BUG-05): write-through makes the value immediately visible
+    expect(app.settings[DECIDE_SETTING_REPORT_TAGS]).toBe("daily");
 
     await handleDecide(app, { href: TARGET_URL });
     expect(app.prompt).toHaveBeenCalledTimes(2);

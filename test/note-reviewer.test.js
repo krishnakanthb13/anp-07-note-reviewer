@@ -5,15 +5,22 @@ import { handleDailyJotReport } from "../lib/features/dailyJotReport.js";
 import { handleInsertReport } from "../lib/features/insertReport.js";
 import { handleDecide, checkDecide } from "../lib/features/decide.js";
 import { handleSetDecideReportTag } from "../lib/features/setReportTag.js";
-import { ALERT_CANCELLED } from "../lib/constants.js";
+import {
+  ALERT_CANCELLED,
+  DECIDE_SETTING_REPORT_TAGS,
+  JOT_SETTING_GET_LUCKY,
+  JOT_SETTING_NUMBER_OF_NOTES,
+  JOT_SETTING_OPTIONS,
+} from "../lib/constants.js";
 
 describe("plugin entry — wiring", () => {
-  test("exposes the four Amplenote entry points", () => {
+  test("exposes the Amplenote entry points", () => {
     expect(Object.keys(plugin).sort()).toEqual([
       "appOption",
       "dailyJotOption",
       "insertText",
       "linkOption",
+      "validateSettings",
     ]);
     expect(Object.keys(plugin.appOption)).toEqual([
       "Analyze",
@@ -37,6 +44,60 @@ describe("plugin entry — wiring", () => {
     ]);
     expect(plugin.linkOption["Decide"].run).toBe(handleDecide);
     expect(plugin.linkOption["Decide"].check).toBe(checkDecide);
+  });
+});
+
+describe("plugin entry — validateSettings (IMP-06)", () => {
+  test("valid/blank settings return a falsy value", () => {
+    expect(plugin.validateSettings({}, {})).toBeUndefined();
+    expect(
+      plugin.validateSettings(
+        {},
+        {
+          [JOT_SETTING_NUMBER_OF_NOTES]: "10",
+          [JOT_SETTING_GET_LUCKY]: "false",
+          [DECIDE_SETTING_REPORT_TAGS]: "daily,weekly",
+        },
+      ),
+    ).toBeUndefined();
+    expect(
+      plugin.validateSettings(
+        {},
+        {
+          [JOT_SETTING_OPTIONS]: "count=10, random=false, sort=true",
+        },
+      ),
+    ).toBeUndefined();
+  });
+
+  test("rejects an out-of-range or non-numeric jot count", () => {
+    expect(
+      plugin.validateSettings({}, { [JOT_SETTING_NUMBER_OF_NOTES]: "0" }),
+    ).toEqual([expect.stringContaining("between 1 and 25")]);
+    expect(
+      plugin.validateSettings({}, { [JOT_SETTING_NUMBER_OF_NOTES]: "26" }),
+    ).toEqual([expect.stringContaining("between 1 and 25")]);
+    expect(
+      plugin.validateSettings({}, { [JOT_SETTING_NUMBER_OF_NOTES]: "abc" }),
+    ).toEqual([expect.stringContaining("between 1 and 25")]);
+  });
+
+  test("rejects an unrecognized boolean setting", () => {
+    expect(
+      plugin.validateSettings({}, { [JOT_SETTING_GET_LUCKY]: "maybe" }),
+    ).toEqual([expect.stringContaining("must be true or false")]);
+    expect(
+      plugin.validateSettings({}, { [JOT_SETTING_OPTIONS]: "random=maybe" }),
+    ).toEqual([expect.stringContaining("invalid entry")]);
+  });
+
+  test("rejects Decide tags containing spaces", () => {
+    expect(
+      plugin.validateSettings(
+        {},
+        { [DECIDE_SETTING_REPORT_TAGS]: "daily jot" },
+      ),
+    ).toEqual([expect.stringContaining("cannot contain spaces")]);
   });
 });
 
