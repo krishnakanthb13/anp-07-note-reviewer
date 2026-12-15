@@ -6,6 +6,7 @@ var TAG_KEEP = "-reports/-notes-reviewer/2-keep";
 var TAG_DISCARD = "-reports/-notes-reviewer/2-discard";
 var TAG_REVIEW = "-reports/-notes-reviewer/2-review";
 var TAG_MOVED = "-reports/-notes-reviewer/3-moved";
+var DECISION_TAGS = [TAG_KEEP, TAG_DISCARD, TAG_REVIEW];
 var REVIEW_TAGS_CSV = "-reports/-notes-reviewer,-reports/-notes-reviewer/0-reports,-reports/-notes-reviewer/1-inbox,-reports/-notes-reviewer/2-discard,-reports/-notes-reviewer/2-keep,-reports/-notes-reviewer/2-review,-reports/-notes-reviewer/3-moved";
 var REVIEW_TAGS = REVIEW_TAGS_CSV.split(",").map((tag) => tag.trim());
 var FILTER_TAG_EXCLUDING_REVIEWER = "^-reports/-notes-reviewer";
@@ -31,7 +32,11 @@ var MONTH_NAMES = [
   "Dec_12"
 ];
 var DEFAULT_NUMBER_OF_NOTES = "5";
+var MAX_NUMBER_OF_NOTES = 25;
+var JOT_SETTING_OPTIONS = "Jot Option [Notes, Random, Sort, Default: count=5, random=true, sort=true]";
 var JOT_SETTING_NUMBER_OF_NOTES = "Jot Option [Number of Notes, Default: 5]";
+var JOT_SETTING_GET_LUCKY = "Jot Option [Select Random Notes, Default: true]";
+var JOT_SETTING_SORT_UNTAGGED = "Jot Option [Sort Untagged First, Default: true]";
 var DECIDE_SETTING_REPORT_TAGS = "Decide: Report Note Tag";
 var ALERT_CANCELLED = "Operation has been cancelled. Tata! Bye Bye! Cya!";
 var ALERT_WORKING = "Working on it... This may take a few minutes for large notebooks. The app might seem unresponsive but we're working on it.";
@@ -41,6 +46,8 @@ var ALERT_NOT_AMPLENOTE_URL = "Operation has been cancelled. As the Link is not 
 var ALERT_NO_UUID_FOUND = "No UUID found in the URL.";
 var ALERT_TARGET_NOT_FOUND = "Operation has been cancelled. The linked note could not be found. Tata! Bye Bye! Cya!";
 var ALERT_DECISION_WITH_TAGS = "Review Decision should not be selected when Multiple Tags or Single Tag are Used or Selected!";
+var ALERT_NO_DECISION = "No Decision or Tags were selected. Operation has been cancelled. Tata! Bye Bye! Cya!";
+var ALERT_TARGET_IS_REPORT = "Operation has been cancelled. The linked note is a Review report note. Tata! Bye Bye! Cya!";
 var MONTH_YEAR_PATTERN = /^(0?[1-9]|1[0-2])-(\d{4})$/;
 var NOTES_COUNT_PATTERN = /^(0?[5-9]|1\d|2[0-5])$/;
 var UUID_REGEX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -52,123 +59,111 @@ function promptUser(app, title, config) {
 function alertUser(app, message) {
   return app.alert(message);
 }
-function getJotNumberOfNotesSetting(app) {
-  return app.settings?.[JOT_SETTING_NUMBER_OF_NOTES];
+function parseBooleanSetting(value, defaultValue = true) {
+  if (value === void 0 || value === null || String(value).trim() === "") {
+    return defaultValue;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (["false", "0", "no", "off"].includes(normalized)) {
+    return false;
+  }
+  if (["true", "1", "yes", "on"].includes(normalized)) {
+    return true;
+  }
+  return defaultValue;
 }
-var cachedDecideReportTags;
+function parseJotOptionsSetting(value) {
+  const options = {};
+  const invalid = [];
+  if (value === void 0 || value === null || String(value).trim() === "") {
+    return { options, invalid };
+  }
+  for (const rawToken of String(value).split(",")) {
+    const token = rawToken.trim();
+    if (!token) continue;
+    const eqIndex = token.indexOf("=");
+    const key = eqIndex === -1 ? "" : token.slice(0, eqIndex).trim().toLowerCase();
+    const tokenValue = eqIndex === -1 ? "" : token.slice(eqIndex + 1).trim();
+    if (key === "count") {
+      const parsed = Number(tokenValue);
+      if (tokenValue !== "" && Number.isInteger(parsed) && parsed > 0) {
+        options.count = String(Math.min(parsed, MAX_NUMBER_OF_NOTES));
+        if (parsed > MAX_NUMBER_OF_NOTES) invalid.push(token);
+      } else {
+        invalid.push(token);
+      }
+    } else if (key === "random" || key === "sort") {
+      const parsedBoolean = parseBooleanSetting(tokenValue, null);
+      if (parsedBoolean === null) {
+        invalid.push(token);
+      } else {
+        options[key] = parsedBoolean;
+      }
+    } else {
+      invalid.push(token);
+    }
+  }
+  return { options, invalid };
+}
+function getJotOptionsSetting(app) {
+  const { options } = parseJotOptionsSetting(
+    app.settings?.[JOT_SETTING_OPTIONS]
+  );
+  const legacyCount = parseInt(app.settings?.[JOT_SETTING_NUMBER_OF_NOTES], 10);
+  const numberOfNotes = options.count ?? (Number.isInteger(legacyCount) && legacyCount > 0 ? String(Math.min(legacyCount, MAX_NUMBER_OF_NOTES)) : DEFAULT_NUMBER_OF_NOTES);
+  const getLucky = options.random ?? parseBooleanSetting(app.settings?.[JOT_SETTING_GET_LUCKY], true);
+  const sortUntagged = options.sort ?? parseBooleanSetting(app.settings?.[JOT_SETTING_SORT_UNTAGGED], true);
+  return { numberOfNotes, getLucky, sortUntagged };
+}
 function getDecideReportTagsSetting(app) {
-  return cachedDecideReportTags ?? app.settings?.[DECIDE_SETTING_REPORT_TAGS];
+  return app.settings?.[DECIDE_SETTING_REPORT_TAGS];
 }
 async function setDecideReportTagsSetting(app, value) {
-  if (typeof app.setSetting === "function") {
-    await app.setSetting(DECIDE_SETTING_REPORT_TAGS, value);
+  if (typeof app.setSetting !== "function") {
+    throw new Error("This Amplenote client cannot save plugin settings.");
   }
-  cachedDecideReportTags = value;
+  await app.setSetting(DECIDE_SETTING_REPORT_TAGS, value);
+  try {
+    if (app.settings && typeof app.settings === "object") {
+      app.settings[DECIDE_SETTING_REPORT_TAGS] = value;
+    }
+  } catch {
+  }
 }
 function getContextNoteUUID(app) {
   return app.context?.noteUUID;
 }
+function notifyUser(app, message) {
+  try {
+    Promise.resolve(app.alert(message)).catch((error) => console.error(error));
+  } catch (error) {
+    console.error(error);
+  }
+}
 function replaceSelection(app, text) {
+  if (typeof app.context?.replaceSelection !== "function") {
+    return Promise.resolve(false);
+  }
   return app.context.replaceSelection(text);
 }
 async function alertError(app, error) {
   console.error(error);
   try {
-    await app.alert(`Operation failed: ${error?.message || String(error)}`);
+    await app.alert("Operation failed. Please try again.");
   } catch {
   }
 }
 
-// anp-07-note-reviewer/lib/utils/noteUtils.js
-function intersectByUuid(notesByTag, notesByGroup) {
-  const notesByGroupSet = new Set(notesByGroup.map((note) => note.uuid));
-  return notesByTag.filter((note) => notesByGroupSet.has(note.uuid));
-}
-function shuffleArray(array) {
-  for (let index = array.length - 1; index > 0; index--) {
-    const randomIndex = Math.floor(Math.random() * (index + 1));
-    [array[index], array[randomIndex]] = [array[randomIndex], array[index]];
-  }
-  return array;
-}
-function sortByUntaggedFirst(notes) {
-  return notes.sort((a, b) => {
-    const aUntagged = !a.tags || a.tags.length === 0;
-    const bUntagged = !b.tags || b.tags.length === 0;
-    if (aUntagged === bUntagged) return 0;
-    return aUntagged ? -1 : 1;
-  });
-}
-function limitNotes(notes, notesCountInput) {
-  if (notesCountInput) {
-    const notesCount = parseInt(notesCountInput, 10);
-    return notes.slice(0, notesCount);
-  }
-  return notes;
-}
-function filterByMonthYear(notes, monthYearInput, overrideModified) {
-  const [inputMonth, inputYear] = monthYearInput.split("-").map(Number);
-  return notes.filter((note) => {
-    const noteDate = overrideModified ? new Date(note.created) : new Date(note.updated);
-    const noteMonth = noteDate.getMonth() + 1;
-    const noteYear = noteDate.getFullYear();
-    return noteMonth === inputMonth && noteYear === inputYear;
-  });
-}
-function parseTagList(value) {
-  const parts = Array.isArray(value) ? value : (value || "").split(",");
-  return [...new Set(parts.map((tag) => String(tag).trim()).filter(Boolean))];
-}
-function filterByTags(notes, includeTags, excludeTags) {
-  const included = parseTagList(includeTags);
-  const excluded = parseTagList(excludeTags);
-  return notes.filter((note) => {
-    const tags = Array.isArray(note?.tags) ? note.tags : [];
-    if (included.length && !included.some((tag) => tags.includes(tag))) {
-      return false;
-    }
-    if (excluded.length && excluded.some((tag) => tags.includes(tag))) {
-      return false;
-    }
-    return true;
-  });
-}
-function isValidMonthYear(input) {
-  return MONTH_YEAR_PATTERN.test(input);
-}
-function isValidNotesCount(input) {
-  return NOTES_COUNT_PATTERN.test(input);
-}
-function isAmplenoteNoteUrl(url) {
-  return typeof url === "string" && url.startsWith(NOTE_URL_PREFIX);
-}
-function parseAllowedReportTags(settingValue) {
-  const configured = (settingValue || "").split(",").map((tag) => tag.trim()).filter(Boolean);
-  return [.../* @__PURE__ */ new Set([TAG_REPORTS, ...configured])];
-}
-function isReportNote(noteHandle, allowedTags = [TAG_REPORTS]) {
-  if (!noteHandle || !Array.isArray(noteHandle.tags)) return false;
-  return allowedTags.some((tag) => noteHandle.tags.includes(tag));
-}
-function escapeMarkdownText(text) {
-  return String(text ?? "").replace(/([\\[\]<])/g, "\\$1");
-}
-function extractUuidFromUrl(href) {
-  const uuidMatch = href && href.match(UUID_REGEX);
-  return uuidMatch ? uuidMatch[0] : "";
-}
-
 // anp-07-note-reviewer/lib/api/noteService.js
 async function fetchReviewableNotes(app) {
-  const [notesByTag, notesByGroup] = await Promise.all([
-    app.filterNotes({ tag: FILTER_TAG_EXCLUDING_REVIEWER }),
-    app.filterNotes({ group: FILTER_GROUP_PLUGIN })
-  ]);
-  return intersectByUuid(notesByTag, notesByGroup);
+  return app.filterNotes({
+    tag: FILTER_TAG_EXCLUDING_REVIEWER,
+    group: FILTER_GROUP_PLUGIN
+  });
 }
 async function createNoteWithContent(app, filename, tags, text) {
   const noteUUID = await app.createNote(filename, tags);
-  await app.insertContent({ uuid: noteUUID }, text);
+  await app.insertNoteContent({ uuid: noteUUID }, text);
   return noteUUID;
 }
 async function findOrCreateNote(app, noteHandle) {
@@ -192,7 +187,7 @@ function insertContentIntoNote(app, uuid, text) {
 // anp-07-note-reviewer/lib/utils/dateUtils.js
 function formatDateTime(dateTimeStr) {
   const date = new Date(dateTimeStr);
-  return date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
 }
 function formatAuditDate(date) {
   return date.toLocaleString("en-US", {
@@ -205,9 +200,129 @@ function formatAuditDate(date) {
   });
 }
 function buildTimestampedNoteName(now = /* @__PURE__ */ new Date()) {
-  const datePart = now.toISOString().slice(2, 10).replace(/-/g, "");
-  const timePart = now.toTimeString().slice(0, 8).replace(/:/g, "");
+  if (Number.isNaN(now.getTime())) {
+    return "Notes_Reviewer_unknown";
+  }
+  const pad = (value) => String(value).padStart(2, "0");
+  const datePart = `${pad(now.getFullYear() % 100)}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const timePart = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   return `Notes_Reviewer_${datePart}_${timePart}`;
+}
+
+// anp-07-note-reviewer/lib/utils/noteUtils.js
+var UUID_EXACT_REGEX = new RegExp(`^${UUID_REGEX.source}$`, "i");
+function shuffleArray(array) {
+  for (let index = array.length - 1; index > 0; index--) {
+    const randomIndex = Math.floor(Math.random() * (index + 1));
+    [array[index], array[randomIndex]] = [array[randomIndex], array[index]];
+  }
+  return array;
+}
+function sortByUntaggedFirst(notes) {
+  return notes.sort((a, b) => {
+    const aUntagged = !a.tags || a.tags.length === 0;
+    const bUntagged = !b.tags || b.tags.length === 0;
+    if (aUntagged === bUntagged) return 0;
+    return aUntagged ? -1 : 1;
+  });
+}
+function limitNotes(notes, notesCountInput) {
+  if (notesCountInput === void 0 || notesCountInput === null || notesCountInput === "") {
+    return notes;
+  }
+  const notesCount = parseInt(String(notesCountInput).trim(), 10);
+  if (!Number.isFinite(notesCount) || notesCount <= 0) {
+    return notes;
+  }
+  return notes.slice(0, notesCount);
+}
+function tagMatches(noteTags, queryTag) {
+  if (!Array.isArray(noteTags) || !queryTag) {
+    return false;
+  }
+  return noteTags.some(
+    (tag) => tag === queryTag || tag.startsWith(`${queryTag}/`)
+  );
+}
+function normalizeTagName(tag) {
+  return String(tag ?? "").trim().toLowerCase().replace(/\s+/g, "-");
+}
+function filterByMonthYear(notes, monthYearInput, overrideModified) {
+  const [inputMonth, inputYear] = monthYearInput.split("-").map(Number);
+  return notes.filter((note) => {
+    const noteDate = overrideModified ? new Date(note.created) : new Date(note.updated);
+    const noteMonth = noteDate.getMonth() + 1;
+    const noteYear = noteDate.getFullYear();
+    return noteMonth === inputMonth && noteYear === inputYear;
+  });
+}
+function parseTagList(value) {
+  const parts = Array.isArray(value) ? value : String(value ?? "").split(",");
+  return [...new Set(parts.map((tag) => String(tag).trim()).filter(Boolean))];
+}
+function filterByTags(notes, includeTags, excludeTags) {
+  const included = parseTagList(includeTags);
+  const excluded = parseTagList(excludeTags);
+  return notes.filter((note) => {
+    const tags = Array.isArray(note?.tags) ? note.tags : [];
+    if (included.length && !included.some((tag) => tagMatches(tags, tag))) {
+      return false;
+    }
+    if (excluded.length && excluded.some((tag) => tagMatches(tags, tag))) {
+      return false;
+    }
+    return true;
+  });
+}
+function isValidMonthYear(input) {
+  return MONTH_YEAR_PATTERN.test(String(input ?? "").trim());
+}
+function isValidNotesCount(input) {
+  return NOTES_COUNT_PATTERN.test(String(input ?? "").trim());
+}
+function isAmplenoteNoteUrl(url) {
+  return typeof url === "string" && url.startsWith(NOTE_URL_PREFIX);
+}
+function parseAllowedReportTags(settingValue) {
+  const configured = (settingValue || "").split(",").map((tag) => tag.trim()).filter(Boolean);
+  return [.../* @__PURE__ */ new Set([TAG_REPORTS, ...configured])];
+}
+function isReportNote(noteHandle, allowedTags = [TAG_REPORTS]) {
+  if (!noteHandle || !Array.isArray(noteHandle.tags)) return false;
+  return allowedTags.some((tag) => noteHandle.tags.includes(tag));
+}
+function escapeMarkdownText(text) {
+  return String(text ?? "").replace(/\r\n|\r|\n/g, " ").replace(/([\\[\]<|])/g, "\\$1");
+}
+function extractUuidFromUrl(href) {
+  if (!isAmplenoteNoteUrl(href)) {
+    return "";
+  }
+  const path = href.slice(NOTE_URL_PREFIX.length).split(/[?#]/)[0];
+  return UUID_EXACT_REGEX.test(path) ? path.toLowerCase() : "";
+}
+function selectNotes(notes, options = {}) {
+  const {
+    monthYear = "",
+    overrideModified = false,
+    includeTags = "",
+    excludeTags = "",
+    lucky = false,
+    sortUntagged = false,
+    limit = ""
+  } = options;
+  let selected = notes;
+  if (monthYear) {
+    selected = filterByMonthYear(selected, monthYear, overrideModified);
+  }
+  selected = filterByTags(selected, includeTags, excludeTags);
+  if (lucky || monthYear) {
+    shuffleArray(selected);
+  }
+  if (sortUntagged) {
+    sortByUntaggedFirst(selected);
+  }
+  return limitNotes(selected, limit);
 }
 
 // anp-07-note-reviewer/lib/utils/pivotTable.js
@@ -215,6 +330,9 @@ function buildPivotTable(notes, dateField) {
   const matrix = {};
   notes.forEach((note) => {
     const date = new Date(note[dateField]);
+    if (Number.isNaN(date.getTime())) {
+      return;
+    }
     const year = date.getFullYear();
     const month = date.getMonth() + 1;
     if (!matrix[month]) {
@@ -232,7 +350,12 @@ function generatePivotMarkdownTable(pivotTable) {
   Object.values(pivotTable).forEach(
     (years) => Object.keys(years).forEach((year) => allYears.add(year))
   );
-  const sortedYears = Array.from(allYears).sort();
+  const sortedYears = Array.from(allYears).sort(
+    (a, b) => Number(a) - Number(b)
+  );
+  if (sortedYears.length === 0) {
+    return "_No notes found for the selected date field._";
+  }
   let markdownTable = "| Month | " + sortedYears.join(" | ") + " |\n";
   markdownTable += "|-------|" + sortedYears.map(() => "---").join("|") + "|\n";
   for (let month = 1; month <= 12; month++) {
@@ -243,6 +366,14 @@ function generatePivotMarkdownTable(pivotTable) {
     markdownTable += row.join(" | ") + " |\n";
   }
   return markdownTable;
+}
+
+// anp-07-note-reviewer/lib/utils/promptResult.js
+function toScalar(value) {
+  return Array.isArray(value) ? value[0] : value;
+}
+function toArray(value) {
+  return Array.isArray(value) ? value : [value];
 }
 
 // anp-07-note-reviewer/lib/ui/prompts.js
@@ -308,6 +439,10 @@ function buildDecidePrompt() {
         label: "Select The Review Decision!",
         type: "select",
         options: [
+          {
+            label: "No Decision - apply the tags below only",
+            value: ""
+          },
           { label: "Keep - Review Completed!", value: TAG_KEEP },
           { label: "Discard - Review Completed!", value: TAG_DISCARD },
           { label: "Review - Review Pending!", value: TAG_REVIEW }
@@ -319,7 +454,7 @@ function buildDecidePrompt() {
         limit: 10
       },
       {
-        label: "Free to Type a Tag to apply",
+        label: "Free to Type Tag(s) to apply (comma-separated)",
         placeholder: "Your tag here",
         type: "string"
       },
@@ -348,9 +483,10 @@ function buildSetReportTagPrompt(currentTags = "") {
 // anp-07-note-reviewer/lib/ui/templates.js
 function buildNotesMarkdownTable(notes) {
   const tableHeader = "| Notes | Created_On | Updated_On | Tags |\n|---|---|---|---|";
-  const noteRows = notes.map(
-    (note) => `|[${escapeMarkdownText(note.name || "Untitled Note")}](${NOTE_URL_PREFIX}${note.uuid})|${formatDateTime(note.created)}|${formatDateTime(note.updated)}|${note.tags}|`
-  );
+  const noteRows = notes.map((note) => {
+    const tags = Array.isArray(note.tags) ? note.tags.join(",") : "";
+    return `|[${escapeMarkdownText(note.name || "Untitled Note")}](${NOTE_URL_PREFIX}${note.uuid})|${escapeMarkdownText(formatDateTime(note.created))}|${escapeMarkdownText(formatDateTime(note.updated))}|${escapeMarkdownText(tags)}|`;
+  });
   const noteRowsString = noteRows.join("\n");
   return `${tableHeader}
 ${noteRowsString}`;
@@ -365,15 +501,22 @@ function buildInputSummary(selections) {
     includeTags,
     excludeTags
   } = selections;
+  const yesNo = (value) => value ? "Yes" : "No";
+  const displayValue = (value) => {
+    if (Array.isArray(value)) {
+      return value.length ? value.join(",") : "None";
+    }
+    return value || "None";
+  };
   return `
 > **Input Selections:**
-> - Feeling Lucky!: ${escapeMarkdownText(getLucky || "None")}.
-> - Filter used on Month-Year: ${escapeMarkdownText(monthyearNumber || "None")}.
-> - Override to Created Date: ${escapeMarkdownText(overrideModified || "None")}.
-> - Include Tags: ${escapeMarkdownText(includeTags || "None")}.
-> - Exclude Tags: ${escapeMarkdownText(excludeTags || "None")}.
-> - Number of Notes (Default:5): ${escapeMarkdownText(numberOfNotes || "None")}.
-> - Sort by Untagged Notes first: ${escapeMarkdownText(sortUntagged || "None")}.
+> - Feeling Lucky!: ${escapeMarkdownText(yesNo(getLucky))}.
+> - Filter used on Month-Year: ${escapeMarkdownText(displayValue(monthyearNumber))}.
+> - Override to Created Date: ${escapeMarkdownText(yesNo(overrideModified))}.
+> - Include Tags: ${escapeMarkdownText(displayValue(includeTags))}.
+> - Exclude Tags: ${escapeMarkdownText(displayValue(excludeTags))}.
+> - Number of Notes (Default:5): ${escapeMarkdownText(displayValue(numberOfNotes))}.
+> - Sort by Untagged Notes first: ${escapeMarkdownText(yesNo(sortUntagged))}.
 `;
 }
 function buildAnalysisReportText({ fDate, dateField, markdownTable }) {
@@ -383,7 +526,7 @@ ${hLine}
 
 ### *<mark>Expand to Read more: Details on [Analysis Report: Count of Notes (Table)]</mark>* <!-- {"collapsed":true} -->
 
-> **Review: Analyze** - Run on <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with Selected option: <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${dateField} date**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>.
+> **Review: Analyze** - Run on <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with Selected option: <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">**${dateField} date**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>.
 - <mark style="color:${MARK_COLOR_STEP};">**Step 1:**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Identify Note Trends <mark style="color:${MARK_COLOR_STEP};">[Review: Analyze!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
     1. To understand your note-taking patterns, analyze the provided Pivot Table. <!-- {"indent":2} -->
         1. This table summarizes your notes (excluding standard review tags) by year and month, showing the number of notes created or modified.
@@ -395,7 +538,7 @@ ${markdownTable}
 ### *<mark>Expand to Read more: Details on [How to Get: List of Notes]</mark>* <!-- {"collapsed":true} -->
 
 - <mark style="color:${MARK_COLOR_STEP};">**Step 2:**<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark> **Generate Note Report <mark style="color:${MARK_COLOR_STEP};">[Review: Report!]<!-- {"cycleColor":"${MARK_CYCLE_STEP}"} --></mark>**
-    1. To generate the report, hover your mouse pointer at the end of this line and select the desired option from the pop-up menu.
+    1. To generate the report, click the "{Notes Reviewer: Report}" plugin link below.
         1. To create a list of notes for review, use the following options:
             1. **Quick Start:** Check "I am feeling Lucky! \u2014 random notes from any month" for a random selection (default 5 notes).
             1. **Custom Report:**
@@ -407,8 +550,7 @@ ${markdownTable}
 
 ${hLine}
 
-{Notes Reviewer: Report
- 
+{Notes Reviewer: Report}
 `;
 }
 function buildDecideGuidance(heading) {
@@ -418,20 +560,25 @@ function buildDecideGuidance(heading) {
             1. **Keep:** Preserve the note for future reference.
             1. **Discard:** Tag the note for later deletion \u2014 this plugin only applies tags, it never deletes notes.
             1. **Review:** Flag the note for another review later.
-            1. **Add Tags (Optional):** Apply new tags instead of a decision; the note also gets the 3-moved tag.
+            1. **No Decision:** Leave the decision unselected and pick tags below to retag the note instead of deciding.
+            1. **Add Tags (Optional):** Apply new tags instead of a decision; all previous review tags are replaced and the note gets the 3-moved tag.
             1. **Provide Context:** Briefly explain your decision to help you remember the reasoning behind it in the future.
         1. **Start with an Audit:** Begin by reviewing the audit log at the top of the page to track your progress.`;
 }
 function buildDailyJotReportText({
   fDate,
   markdownTable,
-  numberOfNotes = DEFAULT_NUMBER_OF_NOTES
+  numberOfNotes = DEFAULT_NUMBER_OF_NOTES,
+  getLucky = true,
+  sortUntagged = true
 }) {
   const hLine = HORIZONTAL_LINE;
+  const selectionLabel = getLucky ? "random selection" : "selection";
+  const sortLabel = sortUntagged ? "untagged first" : "no untagged priority";
   return `
 ### *<mark>Expand to Read more: Details on [How to Use: List of Notes]</mark>* <!-- {"collapsed":true} -->
 
-> **Review: Report** - Run on <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with random selection: ${numberOfNotes} notes, untagged first.
+> **Review: Report** - Run on <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with ${selectionLabel}: ${numberOfNotes} notes, ${sortLabel}.
 
 ${buildDecideGuidance("Next Step:")}
 
@@ -447,7 +594,7 @@ function buildInsertReportText({ fDate, inputSummary, markdownTable }) {
   return `
 ### *<mark>Expand to Read more: Details on [How to Use: List of Notes]</mark>* <!-- {"collapsed":true} -->
 
-> **Review: Report** - Run on <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with Selected options:
+> **Review: Report** - Run on <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">**${fDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, with Selected options:
 
 ${inputSummary}
 
@@ -469,7 +616,7 @@ function buildAuditText({
   const safeTags = (Array.isArray(fTagsArray) ? fTagsArray : [fTagsArray]).filter((tag) => tag != null).map((tag) => escapeMarkdownText(tag)).join(",");
   const safeComment = escapeMarkdownText(noteComment);
   return `
-> Review: Decide (Audit) - Notes: On <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">**${formattedDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, The Note Titled: **${noteName}** underwent a review decision process. The tag: <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">[**${safeTags}**]<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark> was/were added. With comments: <mark data-text-color="25" style="color: ${MARK_COLOR_DATE};">[**${safeComment}**]<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>.
+> Review: Decide (Audit) - Notes: On <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">**${formattedDate}**<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>, The Note Titled: **${noteName}** underwent a review decision process. The tag: <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">[**${safeTags}**]<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark> was/were added. With comments: <mark data-text-color="${MARK_CYCLE_DATE}" style="color: ${MARK_COLOR_DATE};">[**${safeComment}**]<!-- {"cycleColor":"${MARK_CYCLE_DATE}"} --></mark>.
 `;
 }
 function buildNotReportNoteAlert(allowedTags) {
@@ -477,6 +624,15 @@ function buildNotReportNoteAlert(allowedTags) {
 }
 function buildReportTagsUpdatedAlert(allowedTags) {
   return `Decide can now run from notes tagged with: ${allowedTags.join(", ")}.`;
+}
+function buildTagFailureAlert(failedItems) {
+  let detail = "";
+  if (typeof failedItems === "number") {
+    detail = ` (${failedItems})`;
+  } else if (Array.isArray(failedItems) && failedItems.length) {
+    detail = `: ${failedItems.join(", ")}`;
+  }
+  return `Some tags could not be applied${detail}. The note may be shared or read-only; please review it.`;
 }
 
 // anp-07-note-reviewer/lib/features/analyze.js
@@ -494,16 +650,16 @@ async function analyzeNotes(app) {
     buildAnalyzePrompt()
   );
   if (!result) {
-    alertUser(app, ALERT_CANCELLED);
+    await alertUser(app, ALERT_CANCELLED);
     return;
   }
-  alertUser(app, ALERT_WORKING);
-  const dateField = result;
+  notifyUser(app, ALERT_WORKING);
+  const dateField = toScalar(result) === "created" ? "created" : "updated";
   const notes = await fetchReviewableNotes(app);
   const pivotTable = buildPivotTable(notes, dateField);
   const markdownTable = generatePivotMarkdownTable(pivotTable);
   const filename = buildTimestampedNoteName();
-  const currentDate = /* @__PURE__ */ new Date();
+  const currentDate = formatAuditDate(/* @__PURE__ */ new Date());
   const resultText = buildAnalysisReportText({
     fDate: currentDate,
     dateField,
@@ -515,42 +671,57 @@ async function analyzeNotes(app) {
 
 // anp-07-note-reviewer/lib/api/tagService.js
 async function addInboxTagToNotes(app, notes) {
+  const failedNotes = [];
   for (const note of notes) {
-    if (note?.uuid) {
-      await app.addNoteTag({ uuid: note.uuid }, TAG_INBOX);
+    if (!note?.uuid) {
+      continue;
+    }
+    const added = await app.addNoteTag({ uuid: note.uuid }, TAG_INBOX);
+    if (added === false) {
+      failedNotes.push(note.uuid);
     }
   }
+  return failedNotes;
 }
 async function applyDecideTags(app, uuid, selection) {
   const { decisionTagName, multiTag, singleTag } = selection;
   const addedTags = /* @__PURE__ */ new Set();
+  const failedTags = [];
+  const addTag = async (tag) => {
+    const added = await app.addNoteTag({ uuid }, tag);
+    if (added === false) {
+      failedTags.push(tag);
+      return;
+    }
+    addedTags.add(tag);
+  };
+  const removeTag = async (tag) => {
+    const removed = await app.removeNoteTag({ uuid }, tag);
+    if (removed === false) {
+      failedTags.push(tag);
+    }
+  };
+  const selectedTags = [
+    ...new Set(
+      [...parseTagList(multiTag), ...parseTagList(singleTag)].map(normalizeTagName).filter(Boolean)
+    )
+  ];
+  if (!decisionTagName && selectedTags.length === 0) {
+    return { addedTags, failedTags };
+  }
+  for (const tag of REVIEW_TAGS) {
+    await removeTag(tag);
+  }
   if (decisionTagName) {
-    for (const tag of REVIEW_TAGS) {
-      if (tag) {
-        await app.removeNoteTag({ uuid }, tag);
-      }
-    }
-    await app.addNoteTag({ uuid }, decisionTagName);
-    addedTags.add(decisionTagName);
+    await addTag(decisionTagName);
   }
-  if (multiTag) {
-    const selectedTags = multiTag.split(",").map((tag) => tag.trim());
-    for (const tag of selectedTags) {
-      if (tag) {
-        await app.addNoteTag({ uuid }, tag);
-        addedTags.add(tag);
-      }
-    }
-    await app.addNoteTag({ uuid }, TAG_MOVED);
-    addedTags.add(TAG_MOVED);
+  for (const tag of selectedTags) {
+    await addTag(tag);
   }
-  if (singleTag) {
-    await app.addNoteTag({ uuid }, singleTag);
-    addedTags.add(singleTag);
-    await app.addNoteTag({ uuid }, TAG_MOVED);
-    addedTags.add(TAG_MOVED);
+  if (selectedTags.length) {
+    await addTag(TAG_MOVED);
   }
-  return addedTags;
+  return { addedTags, failedTags };
 }
 
 // anp-07-note-reviewer/lib/features/dailyJotReport.js
@@ -562,38 +733,37 @@ async function handleDailyJotReport(app, noteHandle) {
   }
 }
 async function reportDailyJot(app, noteHandle) {
-  alertUser(app, ALERT_WORKING);
-  const jotNumberNotes = getJotNumberOfNotesSetting(app);
-  const parsedNumberOfNotes = parseInt(jotNumberNotes, 10);
-  const numberOfNotes = Number.isInteger(parsedNumberOfNotes) && parsedNumberOfNotes > 0 ? String(parsedNumberOfNotes) : DEFAULT_NUMBER_OF_NOTES;
-  const getLucky = true;
-  const sortUntagged = true;
-  let notes = await fetchReviewableNotes(app);
-  if (getLucky) {
-    shuffleArray(notes);
-  }
-  if (sortUntagged) {
-    sortByUntaggedFirst(notes);
-  }
-  notes = limitNotes(notes, numberOfNotes);
-  await addInboxTagToNotes(app, notes);
-  const markdownTable = buildNotesMarkdownTable(notes);
-  const currentDate = /* @__PURE__ */ new Date();
-  const resultText = buildDailyJotReportText({
-    fDate: currentDate,
-    markdownTable,
-    numberOfNotes
+  notifyUser(app, ALERT_WORKING);
+  const { numberOfNotes, getLucky, sortUntagged } = getJotOptionsSetting(app);
+  const notes = await fetchReviewableNotes(app);
+  const selectedNotes = selectNotes(notes, {
+    lucky: getLucky,
+    sortUntagged,
+    limit: numberOfNotes
   });
-  const jotNote = await findOrCreateNote(app, noteHandle);
+  const markdownTable = buildNotesMarkdownTable(selectedNotes);
+  const resultText = buildDailyJotReportText({
+    fDate: formatAuditDate(/* @__PURE__ */ new Date()),
+    markdownTable,
+    numberOfNotes,
+    getLucky,
+    sortUntagged
+  });
+  const jotNote = noteHandle?.uuid ? { uuid: noteHandle.uuid } : await findOrCreateNote(app, noteHandle);
   await insertContentIntoNote(app, jotNote.uuid, resultText);
+  const failedNotes = await addInboxTagToNotes(app, selectedNotes);
+  if (failedNotes.length) {
+    await alertUser(app, buildTagFailureAlert(failedNotes.length));
+  }
 }
 
 // anp-07-note-reviewer/lib/features/insertReport.js
 async function handleInsertReport(app) {
   try {
-    await insertReport(app);
+    return await insertReport(app);
   } catch (error) {
     await alertError(app, error);
+    return "";
   }
 }
 async function insertReport(app) {
@@ -603,44 +773,43 @@ async function insertReport(app) {
     buildReportPrompt()
   );
   if (!result) {
-    alertUser(app, ALERT_CANCELLED);
-    return;
+    await alertUser(app, ALERT_CANCELLED);
+    return "";
   }
-  alertUser(app, ALERT_WORKING);
   const [
-    getLucky,
-    monthyearNumber,
-    overrideModified,
+    rawGetLucky,
+    rawMonthYear,
+    rawOverrideModified,
     includeTags,
     excludeTags,
-    numberOfNotes,
-    sortUntagged
-  ] = result;
-  const numberOfNotesInput = numberOfNotes || DEFAULT_NUMBER_OF_NOTES;
+    rawNumberOfNotes,
+    rawSortUntagged
+  ] = toArray(result);
+  const getLucky = Boolean(rawGetLucky);
+  const overrideModified = Boolean(rawOverrideModified);
+  const sortUntagged = Boolean(rawSortUntagged);
+  const monthyearNumber = String(rawMonthYear ?? "").trim();
+  const numberOfNotesInput = String(rawNumberOfNotes ?? "").trim() || DEFAULT_NUMBER_OF_NOTES;
   if (!isValidMonthYear(monthyearNumber) && !getLucky) {
     await alertUser(app, ALERT_INVALID_MONTH_YEAR);
-    return;
+    return "";
   }
   if (!isValidNotesCount(numberOfNotesInput)) {
     await alertUser(app, ALERT_INVALID_NUMBER_OF_NOTES);
-    return;
+    return "";
   }
-  let notes = await fetchReviewableNotes(app);
-  if (getLucky === false && monthyearNumber) {
-    notes = filterByMonthYear(notes, monthyearNumber, overrideModified);
-    shuffleArray(notes);
-  }
-  if (getLucky) {
-    shuffleArray(notes);
-  }
-  notes = filterByTags(notes, includeTags, excludeTags);
-  if (sortUntagged) {
-    sortByUntaggedFirst(notes);
-  }
-  notes = limitNotes(notes, numberOfNotesInput);
-  await addInboxTagToNotes(app, notes);
-  const markdownTable = buildNotesMarkdownTable(notes);
-  const currentDate = /* @__PURE__ */ new Date();
+  notifyUser(app, ALERT_WORKING);
+  const notes = await fetchReviewableNotes(app);
+  const selectedNotes = selectNotes(notes, {
+    monthYear: getLucky ? "" : monthyearNumber,
+    overrideModified,
+    includeTags,
+    excludeTags,
+    lucky: getLucky,
+    sortUntagged,
+    limit: numberOfNotesInput
+  });
+  const markdownTable = buildNotesMarkdownTable(selectedNotes);
   const inputSummary = buildInputSummary({
     getLucky,
     numberOfNotes: numberOfNotesInput,
@@ -651,11 +820,29 @@ async function insertReport(app) {
     excludeTags
   });
   const resultText = buildInsertReportText({
-    fDate: currentDate,
+    fDate: formatAuditDate(/* @__PURE__ */ new Date()),
     inputSummary,
     markdownTable
   });
-  await replaceSelection(app, resultText);
+  if (typeof app.context?.replaceSelection === "function") {
+    try {
+      const replacementApplied = await replaceSelection(app, resultText);
+      if (replacementApplied !== false) {
+        await tagSelectedNotes(app, selectedNotes);
+        return "";
+      }
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  await tagSelectedNotes(app, selectedNotes);
+  return resultText;
+}
+async function tagSelectedNotes(app, notes) {
+  const failedNotes = await addInboxTagToNotes(app, notes);
+  if (failedNotes.length) {
+    await alertUser(app, buildTagFailureAlert(failedNotes.length));
+  }
 }
 
 // anp-07-note-reviewer/lib/features/decide.js
@@ -693,7 +880,26 @@ async function checkDecide(app, link) {
 async function decideLink(app, link) {
   const { reportNoteUUID, allowedReportTags, allowed } = await resolveDecideContext(app);
   if (!allowed) {
-    alertUser(app, buildNotReportNoteAlert(allowedReportTags));
+    await alertUser(app, buildNotReportNoteAlert(allowedReportTags));
+    return;
+  }
+  const decideUrl = link?.href || "";
+  if (!isAmplenoteNoteUrl(decideUrl)) {
+    await alertUser(app, ALERT_NOT_AMPLENOTE_URL);
+    return;
+  }
+  const decideUUID = extractUuidFromUrl(decideUrl);
+  if (!decideUUID) {
+    await alertUser(app, ALERT_NO_UUID_FOUND);
+    return;
+  }
+  const targetNote = await findNoteByUuid(app, decideUUID);
+  if (!targetNote) {
+    await alertUser(app, ALERT_TARGET_NOT_FOUND);
+    return;
+  }
+  if (Array.isArray(targetNote.tags) && targetNote.tags.includes(TAG_REPORTS)) {
+    await alertUser(app, ALERT_TARGET_IS_REPORT);
     return;
   }
   const result = await promptUser(
@@ -702,42 +908,37 @@ async function decideLink(app, link) {
     buildDecidePrompt()
   );
   if (!result) {
-    alertUser(app, ALERT_CANCELLED);
+    await alertUser(app, ALERT_CANCELLED);
     return;
   }
-  const [decisionTagName, multiTag, singleTag, noteComment] = result;
-  if ((multiTag || singleTag) && decisionTagName) {
-    alertUser(app, ALERT_DECISION_WITH_TAGS);
+  const [rawDecisionTagName, multiTag, singleTag, noteComment] = toArray(result);
+  const decisionTagName = DECISION_TAGS.includes(rawDecisionTagName) ? rawDecisionTagName : "";
+  const selectedTags = [...parseTagList(multiTag), ...parseTagList(singleTag)];
+  if (selectedTags.length && decisionTagName) {
+    await alertUser(app, ALERT_DECISION_WITH_TAGS);
     return;
   }
-  const decideUrl = link.href || "";
-  if (!isAmplenoteNoteUrl(decideUrl)) {
-    alertUser(app, ALERT_NOT_AMPLENOTE_URL);
+  if (!decisionTagName && selectedTags.length === 0) {
+    await alertUser(app, ALERT_NO_DECISION);
     return;
   }
-  const decideUUID = extractUuidFromUrl(link.href);
-  if (!decideUUID) {
-    alertUser(app, ALERT_NO_UUID_FOUND);
-    return;
-  }
-  const targetNote = await findNoteByUuid(app, decideUUID);
-  if (!targetNote) {
-    alertUser(app, ALERT_TARGET_NOT_FOUND);
-    return;
-  }
-  const addedTags = await applyDecideTags(app, decideUUID, {
+  const { addedTags, failedTags } = await applyDecideTags(app, decideUUID, {
     decisionTagName,
     multiTag,
     singleTag
   });
-  const currentDate = /* @__PURE__ */ new Date();
-  const formattedDate = formatAuditDate(currentDate);
-  const noteName = `[${escapeMarkdownText(targetNote.name)}](${NOTE_URL_PREFIX}${decideUUID})`;
-  const addedTagsArray = Array.from(addedTags);
+  if (failedTags.length) {
+    await alertUser(app, buildTagFailureAlert(failedTags));
+  }
+  if (addedTags.size === 0) {
+    return;
+  }
+  const formattedDate = formatAuditDate(/* @__PURE__ */ new Date());
+  const noteName = `[${escapeMarkdownText(targetNote.name || "Untitled Note")}](${NOTE_URL_PREFIX}${decideUUID})`;
   const textFinal = buildAuditText({
     formattedDate,
     noteName,
-    fTagsArray: addedTagsArray,
+    fTagsArray: Array.from(addedTags),
     noteComment
   });
   await insertContentIntoNote(app, reportNoteUUID, textFinal);
@@ -758,16 +959,73 @@ async function setReportTag(app) {
     buildSetReportTagPrompt(getDecideReportTagsSetting(app) || "")
   );
   if (result === null || result === void 0) {
-    alertUser(app, ALERT_CANCELLED);
+    await alertUser(app, ALERT_CANCELLED);
     return;
   }
-  const rawSelectedTags = Array.isArray(result) ? result[0] : result;
+  const rawSelectedTags = toScalar(result);
   const selectedTags = Array.isArray(rawSelectedTags) ? rawSelectedTags.join(",") : rawSelectedTags || "";
   await setDecideReportTagsSetting(app, selectedTags);
-  alertUser(
+  await alertUser(
     app,
     buildReportTagsUpdatedAlert(parseAllowedReportTags(selectedTags))
   );
+}
+
+// anp-07-note-reviewer/lib/features/validateSettings.js
+var BOOLEAN_SETTING_VALUES = [
+  "true",
+  "false",
+  "1",
+  "0",
+  "yes",
+  "no",
+  "on",
+  "off"
+];
+function validatePluginSettings(settings = {}) {
+  const errors = [];
+  const jotCount = settings[JOT_SETTING_NUMBER_OF_NOTES];
+  if (jotCount !== void 0 && String(jotCount).trim() !== "") {
+    const parsed = Number(String(jotCount).trim());
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_NUMBER_OF_NOTES) {
+      errors.push(
+        `"${JOT_SETTING_NUMBER_OF_NOTES}" must be a whole number between 1 and ${MAX_NUMBER_OF_NOTES}.`
+      );
+    }
+  }
+  for (const key of [JOT_SETTING_GET_LUCKY, JOT_SETTING_SORT_UNTAGGED]) {
+    const value = settings[key];
+    if (value === void 0 || String(value).trim() === "") {
+      continue;
+    }
+    if (!BOOLEAN_SETTING_VALUES.includes(String(value).trim().toLowerCase())) {
+      errors.push(`"${key}" must be true or false.`);
+    }
+  }
+  const jotOptions = settings[JOT_SETTING_OPTIONS];
+  if (jotOptions !== void 0 && String(jotOptions).trim() !== "") {
+    const { invalid } = parseJotOptionsSetting(jotOptions);
+    for (const token of invalid) {
+      errors.push(
+        `"${JOT_SETTING_OPTIONS}" has an invalid entry "${token}" (expected entries like count=5, random=true, sort=true).`
+      );
+    }
+  }
+  const decideTags = settings[DECIDE_SETTING_REPORT_TAGS];
+  if (decideTags !== void 0 && String(decideTags).trim() !== "") {
+    const tags = String(decideTags).split(",").map((tag) => tag.trim()).filter(Boolean);
+    if (!tags.length) {
+      errors.push(
+        `"${DECIDE_SETTING_REPORT_TAGS}" must contain at least one tag or be empty.`
+      );
+    }
+    if (tags.some((tag) => /\s/.test(tag))) {
+      errors.push(
+        `"${DECIDE_SETTING_REPORT_TAGS}" tags cannot contain spaces.`
+      );
+    }
+  }
+  return errors.length ? errors : void 0;
 }
 
 // anp-07-note-reviewer/note-reviewer.js
@@ -790,6 +1048,9 @@ var plugin = {
       check: checkDecide,
       run: handleDecide
     }
+  },
+  validateSettings(app, settings) {
+    return validatePluginSettings(settings);
   }
 };
 var note_reviewer_default = plugin;

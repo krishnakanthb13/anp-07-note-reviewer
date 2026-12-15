@@ -1,8 +1,12 @@
-import { handleAnalyze } from "./lib/features/analyze.js";
-import { handleDailyJotReport } from "./lib/features/dailyJotReport.js";
-import { handleInsertReport } from "./lib/features/insertReport.js";
-import { handleDecide, checkDecide } from "./lib/features/decide.js";
-import { handleSetDecideReportTag } from "./lib/features/setReportTag.js";
+import {
+  checkDecide,
+  handleAnalyze,
+  handleDailyJotReport,
+  handleDecide,
+  handleInsertReport,
+  handleSetDecideReportTag,
+  validatePluginSettings,
+} from "./lib/features/index.js";
 
 /**
  * Amplenote Plugin: Note Reviewer (anp-07-note-reviewer)
@@ -31,6 +35,9 @@ const plugin = {
       check: checkDecide,
       run: handleDecide,
     },
+  },
+  validateSettings(app, settings) {
+    return validatePluginSettings(settings);
   },
 };
 
