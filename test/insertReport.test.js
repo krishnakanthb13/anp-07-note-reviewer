@@ -8,6 +8,7 @@ import {
   ALERT_WORKING,
   TAG_INBOX,
 } from "../lib/constants.js";
+import { buildTagFailureAlert } from "../lib/ui/templates.js";
 
 const U = (n) => `0000000${n}-1111-2222-3333-44444444444${n}`;
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -65,14 +66,14 @@ function makeNotes() {
   ];
 }
 
+const reviewableNotes = () =>
+  makeNotes().filter((note) => note.uuid !== U(5) && note.uuid !== U(6));
+
 // Factory: only app.* methods the insertText Report flow calls.
 // promptResult is positional in buildReportPrompt order:
 // [lucky, monthYear, overrideModified, includeTags, excludeTags,
 //  numberOfNotes, sortUntagged]
 function makeApp(overrides = {}) {
-  const notes = makeNotes();
-  const byTag = notes.filter((n) => n.uuid !== U(6));
-  const byGroup = notes.filter((n) => n.uuid !== U(5));
   return {
     prompt: jest
       .fn()
@@ -86,9 +87,12 @@ function makeApp(overrides = {}) {
       ? jest.fn(async () => {
           throw new Error("filter boom");
         })
-      : jest.fn(async (arg) => clone(arg.tag ? byTag : byGroup)),
-    addNoteTag: jest.fn(async () => {}),
-    context: { replaceSelection: jest.fn(async () => {}) },
+      : jest.fn(async () => clone(reviewableNotes())),
+    addNoteTag: overrides.addNoteTag ?? jest.fn(async () => true),
+    context:
+      "context" in overrides
+        ? overrides.context
+        : { replaceSelection: jest.fn(async () => true) },
   };
 }
 
@@ -107,7 +111,7 @@ function taggedUuids(app) {
 
 // Regression (refactor #4): after sorting, no tagged note precedes an untagged one
 function expectUntaggedFirst(uuids) {
-  const tagsByUuid = new Map(makeNotes().map((n) => [n.uuid, n.tags]));
+  const tagsByUuid = new Map(reviewableNotes().map((n) => [n.uuid, n.tags]));
   let seenTagged = false;
   for (const uuid of uuids) {
     const untagged = (tagsByUuid.get(uuid) || []).length === 0;
@@ -125,7 +129,7 @@ afterEach(() => jest.restoreAllMocks());
 describe("handleInsertReport — Happy Path", () => {
   test("lucky: prompts with report title, tags inbox (untagged first), replaces selection", async () => {
     const app = makeApp({ promptResult: [true, "", false, "", "", "5", true] });
-    await handleInsertReport(app);
+    const returned = await handleInsertReport(app);
 
     expect(app.prompt.mock.calls[0][0]).toBe(REPORT_PROMPT_TITLE);
     expect(app.prompt.mock.calls[0][1].inputs).toHaveLength(7);
@@ -139,9 +143,14 @@ describe("handleInsertReport — Happy Path", () => {
 
     const text = app.context.replaceSelection.mock.calls[0][0];
     expect(text).toContain("**Input Selections:**");
-    expect(text).toContain("Feeling Lucky!: true");
+    expect(text).toContain("Feeling Lucky!: Yes");
     expect(text).toContain("| Notes | Created_On | Updated_On | Tags |");
     expect(text).toContain("**Step 3:**");
+    // Regression (BUG-08): formatted date, not a raw Date
+    expect(text).toMatch(/\d{2}\/\d{2}\/\d{4}/);
+    expect(text).not.toContain("GMT");
+    // Success path inserts into the editor, so the action returns nothing.
+    expect(returned).toBe("");
   });
 
   test("month-year (updated): tags only notes updated in that month", async () => {
@@ -209,23 +218,25 @@ describe("handleInsertReport — Tag include/exclude filters", () => {
 });
 
 describe("handleInsertReport — Error Handling", () => {
-  test("invalid month-year aborts before fetching", async () => {
+  // Regression: validation now runs before the "Working on it..." alert
+  test("invalid month-year aborts before fetching and before the working alert", async () => {
     const app = makeApp({
       promptResult: [false, "13-2024", false, "", "", "5", false],
     });
     await handleInsertReport(app);
-    expect(app.alert).toHaveBeenCalledWith(ALERT_WORKING);
     expect(app.alert).toHaveBeenCalledWith(ALERT_INVALID_MONTH_YEAR);
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_WORKING);
     expect(app.filterNotes).not.toHaveBeenCalled();
     expect(app.context.replaceSelection).not.toHaveBeenCalled();
   });
 
-  test("invalid count aborts before fetching", async () => {
+  test("invalid count aborts before fetching and before the working alert", async () => {
     const app = makeApp({
       promptResult: [true, "", false, "", "", "3", false],
     });
     await handleInsertReport(app);
     expect(app.alert).toHaveBeenCalledWith(ALERT_INVALID_NUMBER_OF_NOTES);
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_WORKING);
     expect(app.filterNotes).not.toHaveBeenCalled();
   });
 
@@ -267,13 +278,95 @@ describe("handleInsertReport — Edge Cases", () => {
     const text = app.context.replaceSelection.mock.calls[0][0];
     expect(text).toContain("x\\](bad)");
   });
+
+  // Regression (EDGE-01): surrounding whitespace is accepted and normalized
+  test("trims month-year and count inputs before validating", async () => {
+    const app = makeApp({
+      promptResult: [false, " 1-2024 ", false, "", "", " 5 ", false],
+    });
+    await handleInsertReport(app);
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_INVALID_MONTH_YEAR);
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_INVALID_NUMBER_OF_NOTES);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(1), U(4)]));
+    expect(app.context.replaceSelection.mock.calls[0][0]).toContain(
+      "Month-Year: 1-2024",
+    );
+  });
+
+  // Regression (BUG-09): undefined checkbox values count as unchecked
+  test("treats undefined checkbox values as unchecked", async () => {
+    const app = makeApp({
+      promptResult: [undefined, "1-2024", undefined, "", "", "5", undefined],
+    });
+    await handleInsertReport(app);
+    expect(new Set(taggedUuids(app))).toEqual(new Set([U(1), U(4)]));
+    const text = app.context.replaceSelection.mock.calls[0][0];
+    expect(text).toContain("Feeling Lucky!: No");
+    expect(text).toContain("Override to Created Date: No");
+    expect(text).toContain("Sort by Untagged Notes first: No");
+  });
+});
+
+describe("handleInsertReport — delivery fallbacks (BUG-03/BUG-22)", () => {
+  test("returns the report text and tags notes when replaceSelection is unavailable", async () => {
+    const app = makeApp({ context: {} });
+    const returned = await handleInsertReport(app);
+    expect(returned).toContain("| Notes | Created_On | Updated_On | Tags |");
+    expect(taggedUuids(app)).toHaveLength(5);
+    expect(app.alert).not.toHaveBeenCalledWith(ALERT_CANCELLED);
+  });
+
+  test("returns the report text and tags notes when replaceSelection resolves false", async () => {
+    const app = makeApp({
+      context: { replaceSelection: jest.fn(async () => false) },
+    });
+    const returned = await handleInsertReport(app);
+    expect(returned).toContain("**Input Selections:**");
+    expect(taggedUuids(app)).toHaveLength(5);
+  });
+
+  test("returns the report text when replaceSelection throws", async () => {
+    const app = makeApp({
+      context: {
+        replaceSelection: jest.fn(async () => {
+          throw new Error("selection gone");
+        }),
+      },
+    });
+    const returned = await handleInsertReport(app);
+    expect(returned).toContain("**Input Selections:**");
+    expect(taggedUuids(app)).toHaveLength(5);
+  });
+
+  test("tags each note exactly once in the fallback path", async () => {
+    // Fallback delivery still tags (the host inserts the returned text); this
+    // asserts the tags are applied exactly once, not twice.
+    const app = makeApp({
+      context: { replaceSelection: jest.fn(async () => false) },
+    });
+    await handleInsertReport(app);
+    const uuids = taggedUuids(app);
+    expect(new Set(uuids).size).toBe(uuids.length);
+  });
+});
+
+describe("handleInsertReport — tag failures (BUG-17)", () => {
+  test("alerts when some inbox tags could not be added", async () => {
+    const app = makeApp({
+      addNoteTag: jest.fn(async () => false),
+    });
+    await handleInsertReport(app);
+    expect(app.alert).toHaveBeenCalledWith(buildTagFailureAlert(5));
+  });
 });
 
 describe("handleInsertReport — Error Handling (Regression refactor #3)", () => {
   test("filterNotes rejection is alerted, not thrown", async () => {
     const app = makeApp({ filterRejects: true });
-    await expect(handleInsertReport(app)).resolves.toBeUndefined();
-    expect(app.alert).toHaveBeenLastCalledWith("Operation failed: filter boom");
+    await expect(handleInsertReport(app)).resolves.toBe("");
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
     expect(app.context.replaceSelection).not.toHaveBeenCalled();
   });
 });

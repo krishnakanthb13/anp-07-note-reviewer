@@ -4,6 +4,8 @@ import { ANALYZE_PROMPT_TITLE } from "../lib/ui/prompts.js";
 import {
   ALERT_CANCELLED,
   ALERT_WORKING,
+  FILTER_GROUP_PLUGIN,
+  FILTER_TAG_EXCLUDING_REVIEWER,
   TAG_REPORTS,
 } from "../lib/constants.js";
 
@@ -63,11 +65,11 @@ function makeNotes() {
   ];
 }
 
+const reviewableNotes = () =>
+  makeNotes().filter((note) => note.uuid !== U(5) && note.uuid !== U(6));
+
 // Factory: only app.* methods the Analyze flow calls.
 function makeApp(overrides = {}) {
-  const notes = makeNotes();
-  const byTag = notes.filter((n) => n.uuid !== U(6));
-  const byGroup = notes.filter((n) => n.uuid !== U(5));
   return {
     prompt: jest
       .fn()
@@ -79,9 +81,9 @@ function makeApp(overrides = {}) {
       ? jest.fn(async () => {
           throw new Error("filter boom");
         })
-      : jest.fn(async (arg) => clone(arg.tag ? byTag : byGroup)),
+      : jest.fn(async () => clone(reviewableNotes())),
     createNote: jest.fn(async () => "new-uuid-1"),
-    insertContent: jest.fn(async () => {}),
+    insertNoteContent: jest.fn(async () => {}),
   };
 }
 
@@ -99,31 +101,55 @@ describe("handleAnalyze — Happy Path", () => {
     expect(app.prompt.mock.calls[0][0]).toBe(ANALYZE_PROMPT_TITLE);
     expect(app.prompt.mock.calls[0][1].inputs[0].type).toBe("radio");
     expect(app.alert).toHaveBeenCalledWith(ALERT_WORKING);
-    expect(app.filterNotes).toHaveBeenCalledTimes(2);
+
+    // Regression (BUG-04/IMP-02): one combined filter request
+    expect(app.filterNotes).toHaveBeenCalledTimes(1);
+    expect(app.filterNotes).toHaveBeenCalledWith({
+      tag: FILTER_TAG_EXCLUDING_REVIEWER,
+      group: FILTER_GROUP_PLUGIN,
+    });
 
     expect(app.createNote).toHaveBeenCalledTimes(1);
     const [filename, tags] = app.createNote.mock.calls[0];
     expect(filename).toMatch(/^Notes_Reviewer_\d{6}_\d{6}$/);
     expect(tags).toEqual([TAG_REPORTS]);
 
-    const [handle, text] = app.insertContent.mock.calls[0];
+    // Regression (BUG-23): documented insertNoteContent API
+    const [handle, text] = app.insertNoteContent.mock.calls[0];
     expect(handle).toEqual({ uuid: "new-uuid-1" });
     expect(text).toContain("updated date");
+    // Regression (BUG-08): formatted date, not Date.prototype.toString()
+    expect(text).toMatch(/\d{2}\/\d{2}\/\d{4}/);
+    expect(text).not.toContain("GMT");
     // Updated pivot, years 2023/2024: Jan 0/2, Feb 0/1, Jun 1/0
     expect(text).toContain("| Jan_1 | 0 | 2 |");
     expect(text).toContain("| Feb_2 | 0 | 1 |");
     expect(text).toContain("| Jun_6 | 1 | 0 |");
-    expect(text).toContain("{Notes Reviewer: Report");
+    expect(text).toContain("{Notes Reviewer: Report}");
   });
 
   test("created: pivots by creation date", async () => {
     const app = makeApp({ promptResult: "created" });
     await handleAnalyze(app);
-    const text = app.insertContent.mock.calls[0][1];
+    const text = app.insertNoteContent.mock.calls[0][1];
     expect(text).toContain("created date");
     // Created pivot, years 2022/2023/2024: Dec 1/0/0, Feb 0/0/1
     expect(text).toContain("| Dec_12 | 1 | 0 | 0 |");
     expect(text).toContain("| Feb_2 | 0 | 0 | 1 |");
+  });
+
+  // Regression (BUG-19): an array-shaped radio result is normalized
+  test("accepts an array-wrapped radio result", async () => {
+    const app = makeApp({ promptResult: ["created"] });
+    await handleAnalyze(app);
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain("created date");
+  });
+
+  // Regression (BUG-19): invalid radio values fall back to "updated"
+  test("defaults an unknown radio value to the updated date", async () => {
+    const app = makeApp({ promptResult: "something-else" });
+    await handleAnalyze(app);
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain("updated date");
   });
 });
 
@@ -134,7 +160,16 @@ describe("handleAnalyze — Edge Cases", () => {
     expect(app.alert).toHaveBeenCalledWith(ALERT_CANCELLED);
     expect(app.filterNotes).not.toHaveBeenCalled();
     expect(app.createNote).not.toHaveBeenCalled();
-    expect(app.insertContent).not.toHaveBeenCalled();
+    expect(app.insertNoteContent).not.toHaveBeenCalled();
+  });
+
+  test("an empty notebook renders the no-notes pivot message", async () => {
+    const app = makeApp();
+    app.filterNotes.mockResolvedValue([]);
+    await handleAnalyze(app);
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain(
+      "_No notes found for the selected date field._",
+    );
   });
 });
 
@@ -142,7 +177,9 @@ describe("handleAnalyze — Error Handling (Regression refactor #3)", () => {
   test("filterNotes rejection is alerted, not thrown", async () => {
     const app = makeApp({ filterRejects: true });
     await expect(handleAnalyze(app)).resolves.toBeUndefined();
-    expect(app.alert).toHaveBeenLastCalledWith("Operation failed: filter boom");
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
     expect(app.createNote).not.toHaveBeenCalled();
   });
 });

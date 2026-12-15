@@ -64,21 +64,26 @@ describe("buildReportPrompt — Happy Path", () => {
 });
 
 describe("buildDecidePrompt — Happy Path", () => {
-  test("decision select uses the reviewer tag constants as values", () => {
+  // Regression (BUG-01): select starts with a "no decision" empty value so
+  // the retag-only path is reachable and the first option is never auto-applied
+  test("decision select starts with the no-decision option and uses tag constants", () => {
     const cfg = buildDecidePrompt();
     expect(cfg.inputs).toHaveLength(4);
     expect(cfg.inputs[0].type).toBe("select");
     expect(cfg.inputs[0].options.map((o) => o.value)).toEqual([
+      "",
       TAG_KEEP,
       TAG_DISCARD,
       TAG_REVIEW,
     ]);
+    expect(cfg.inputs[0].options[0].label).toContain("No Decision");
   });
 
   test("tags input limits to 10, followed by string and text inputs", () => {
     const cfg = buildDecidePrompt();
     expect(cfg.inputs[1]).toMatchObject({ type: "tags", limit: 10 });
     expect(cfg.inputs[2].type).toBe("string");
+    expect(cfg.inputs[2].label).toContain("comma-separated");
     expect(cfg.inputs[3].type).toBe("text");
   });
 });

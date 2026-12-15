@@ -2,13 +2,22 @@ import { jest } from "@jest/globals";
 import { handleDailyJotReport } from "../lib/features/dailyJotReport.js";
 import {
   ALERT_WORKING,
+  JOT_SETTING_GET_LUCKY,
   JOT_SETTING_NUMBER_OF_NOTES,
+  JOT_SETTING_OPTIONS,
+  JOT_SETTING_SORT_UNTAGGED,
   TAG_INBOX,
 } from "../lib/constants.js";
+import { buildTagFailureAlert } from "../lib/ui/templates.js";
 
 const U = (n) => `0000000${n}-1111-2222-3333-44444444444${n}`;
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const JOT_HANDLE = { name: "Daily Jot", tags: ["daily"] };
+const JOT_HANDLE_WITH_UUID = {
+  uuid: "jot-uuid",
+  name: "Daily Jot",
+  tags: ["daily"],
+};
 
 function makeNotes() {
   return [
@@ -63,12 +72,12 @@ function makeNotes() {
   ];
 }
 
+const reviewableNotes = () =>
+  makeNotes().filter((note) => note.uuid !== U(5) && note.uuid !== U(6));
+
 // Factory: only app.* methods the daily-jot Report flow calls.
 // findBehavior: "existing" | "create-refind" | "create-null-refind"
 function makeApp(overrides = {}) {
-  const notes = makeNotes();
-  const byTag = notes.filter((n) => n.uuid !== U(6));
-  const byGroup = notes.filter((n) => n.uuid !== U(5));
   const findBehavior = overrides.findBehavior ?? "existing";
   const findNote = jest.fn(async (arg) => {
     if (findBehavior === "existing") {
@@ -81,17 +90,33 @@ function makeApp(overrides = {}) {
       ? { uuid: arg.uuid, name: "Daily Jot", tags: ["daily"] }
       : null;
   });
+  // Overrides compose the single combined jot setting; legacySettings
+  // exercises the pre-combined fallback keys.
+  const jotParts = [];
+  if (overrides.jotSetting !== undefined) {
+    jotParts.push(`count=${overrides.jotSetting}`);
+  }
+  if (overrides.getLucky !== undefined) {
+    jotParts.push(`random=${overrides.getLucky}`);
+  }
+  if (overrides.sortUntagged !== undefined) {
+    jotParts.push(`sort=${overrides.sortUntagged}`);
+  }
   return {
-    settings: overrides.settings ?? {
-      [JOT_SETTING_NUMBER_OF_NOTES]: overrides.jotSetting,
+    settings: {
+      ...(overrides.settings ?? {}),
+      ...(jotParts.length
+        ? { [JOT_SETTING_OPTIONS]: jotParts.join(", ") }
+        : {}),
+      ...(overrides.legacySettings ?? {}),
     },
     alert: jest.fn().mockResolvedValue(undefined),
     filterNotes: overrides.filterRejects
       ? jest.fn(async () => {
           throw new Error("filter boom");
         })
-      : jest.fn(async (arg) => clone(arg.tag ? byTag : byGroup)),
-    addNoteTag: jest.fn(async () => {}),
+      : jest.fn(async () => clone(reviewableNotes())),
+    addNoteTag: overrides.addNoteTag ?? jest.fn(async () => true),
     findNote,
     createNote: jest.fn(async () => "created-uuid-1"),
     insertNoteContent: jest.fn(async () => {}),
@@ -113,7 +138,7 @@ function taggedUuids(app) {
 
 // Regression (refactor #4): after sorting, no tagged note precedes an untagged one
 function expectUntaggedFirst(uuids) {
-  const tagsByUuid = new Map(makeNotes().map((n) => [n.uuid, n.tags]));
+  const tagsByUuid = new Map(reviewableNotes().map((n) => [n.uuid, n.tags]));
   let seenTagged = false;
   for (const uuid of uuids) {
     const untagged = (tagsByUuid.get(uuid) || []).length === 0;
@@ -148,6 +173,9 @@ describe("handleDailyJotReport — Happy Path", () => {
     expect(handle).toEqual({ uuid: "jot-uuid" });
     expect(text).toContain("| Notes | Created_On | Updated_On | Tags |");
     expect(text).toContain("**Next Step:**");
+    // Regression (BUG-08): formatted date, not a raw Date
+    expect(text).toMatch(/\d{2}\/\d{2}\/\d{4}/);
+    expect(text).not.toContain("GMT");
   });
 
   test("custom setting '2' tags exactly 2 untagged notes", async () => {
@@ -168,6 +196,26 @@ describe("handleDailyJotReport — Happy Path", () => {
     expect(app.insertNoteContent.mock.calls[0][0]).toEqual({
       uuid: "created-uuid-1",
     });
+  });
+
+  // Regression (BUG-02): the supplied UUID is used directly
+  test("uses the note handle UUID without re-resolving by name+tags", async () => {
+    const app = makeApp({ jotSetting: "5" });
+    await handleDailyJotReport(app, JOT_HANDLE_WITH_UUID);
+    expect(app.findNote).not.toHaveBeenCalled();
+    expect(app.createNote).not.toHaveBeenCalled();
+    expect(app.insertNoteContent.mock.calls[0][0]).toEqual({
+      uuid: "jot-uuid",
+    });
+  });
+
+  // Regression (BUG-03 order): the report is written before notes are tagged
+  test("writes the report before applying inbox tags", async () => {
+    const app = makeApp({ jotSetting: "5" });
+    await handleDailyJotReport(app, JOT_HANDLE_WITH_UUID);
+    expect(app.insertNoteContent.mock.invocationCallOrder[0]).toBeLessThan(
+      app.addNoteTag.mock.invocationCallOrder[0],
+    );
   });
 });
 
@@ -191,6 +239,58 @@ describe("handleDailyJotReport — Edge Cases", () => {
     expect(taggedUuids(app)).toHaveLength(5);
   });
 
+  // Regression (EDGE-03): the jot count is clamped to the documented maximum
+  test("clamps a huge jot count to the maximum", async () => {
+    const app = makeApp({ jotSetting: "9999" });
+    await handleDailyJotReport(app, JOT_HANDLE);
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain("25 notes");
+  });
+
+  // Regression (IMP-11): lucky/sort can be turned off via settings
+  test("honors false lucky/sort settings (no shuffle, first N in filter order)", async () => {
+    const app = makeApp({
+      jotSetting: "2",
+      getLucky: "false",
+      sortUntagged: "false",
+    });
+    await handleDailyJotReport(app, JOT_HANDLE);
+    expect(taggedUuids(app)).toEqual([U(1), U(2)]);
+    // The generated run line must not claim random/untagged-first here.
+    const text = app.insertNoteContent.mock.calls[0][1];
+    expect(text).toContain("with selection: 2 notes, no untagged priority.");
+    expect(text).not.toContain("random selection");
+  });
+
+  test("honors true lucky/sort settings", async () => {
+    const app = makeApp({
+      jotSetting: "2",
+      getLucky: "true",
+      sortUntagged: "true",
+    });
+    await handleDailyJotReport(app, JOT_HANDLE);
+    expect(taggedUuids(app)).toHaveLength(2);
+    expectUntaggedFirst(taggedUuids(app));
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain(
+      "with random selection: 2 notes, untagged first.",
+    );
+  });
+
+  // Legacy fallback: pre-combined per-option settings are still honored
+  test("honors legacy per-option jot settings when combined setting is unset", async () => {
+    const app = makeApp({
+      legacySettings: {
+        [JOT_SETTING_NUMBER_OF_NOTES]: "2",
+        [JOT_SETTING_GET_LUCKY]: "false",
+        [JOT_SETTING_SORT_UNTAGGED]: "false",
+      },
+    });
+    await handleDailyJotReport(app, JOT_HANDLE);
+    expect(taggedUuids(app)).toEqual([U(1), U(2)]);
+    expect(app.insertNoteContent.mock.calls[0][1]).toContain(
+      "with selection: 2 notes, no untagged priority.",
+    );
+  });
+
   // Regression (refactor #8): re-lookup returning null must not crash
   test("null re-lookup after create falls back to the created uuid", async () => {
     const app = makeApp({
@@ -206,13 +306,26 @@ describe("handleDailyJotReport — Edge Cases", () => {
   });
 });
 
+describe("handleDailyJotReport — tag failures (BUG-17)", () => {
+  test("alerts when some inbox tags could not be added", async () => {
+    const app = makeApp({
+      jotSetting: "5",
+      addNoteTag: jest.fn(async () => false),
+    });
+    await handleDailyJotReport(app, JOT_HANDLE_WITH_UUID);
+    expect(app.alert).toHaveBeenCalledWith(buildTagFailureAlert(5));
+  });
+});
+
 describe("handleDailyJotReport — Error Handling (Regression refactor #3)", () => {
   test("filterNotes rejection is alerted, not thrown; nothing inserted", async () => {
     const app = makeApp({ filterRejects: true });
     await expect(
       handleDailyJotReport(app, JOT_HANDLE),
     ).resolves.toBeUndefined();
-    expect(app.alert).toHaveBeenLastCalledWith("Operation failed: filter boom");
+    expect(app.alert).toHaveBeenLastCalledWith(
+      "Operation failed. Please try again.",
+    );
     expect(app.insertNoteContent).not.toHaveBeenCalled();
   });
 });
