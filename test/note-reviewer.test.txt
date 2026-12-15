@@ -1,54 +1,72 @@
 Test Report — note-reviewer (anp-07-note-reviewer)
-Date: 2026-12-14
+Date: 2026-12-15
 Runner: Jest (node --experimental-vm-modules, ESM) — npx jest "anp-07-note-reviewer/test" --verbose
 
 Metric              Result
 -------------------- --------------------------------------------
-Total test suites    16 passed, 16 total
-Total tests          160
-Passed               160
+Total test suites    18 passed, 18 total
+Total tests          268
+Passed               268
 Failed               0
 Skipped              0
+Snapshots            0
 Confidence Score     9/10
 Regression Coverage  Yes
 
 Suite breakdown (tests per file):
-  constants.test.js         14
-  dateUtils.test.js          6
-  noteUtils.test.js         30
-  pivotTable.test.js         6
-  dialogService.test.js     15
-  noteService.test.js        9
-  tagService.test.js         9
-  prompts.test.js            7
-  templates.test.js         12
-  analyze.test.js            4
-  dailyJotReport.test.js     8
-  insertReport.test.js      13
-  decide.test.js            15
-  setReportTag.test.js       4
-  note-reviewer.test.js      3
+  analyze.test.js            7
   barrels.test.js            5
+  constants.test.js         15
+  dailyJotReport.test.js    15
+  dateUtils.test.js          8
+  decide.test.js            29
+  dialogService.test.js     26
+  insertReport.test.js      25
+  note-reviewer.test.js      7
+  noteService.test.js       10
+  noteUtils.test.js         51
+  pivotTable.test.js         8
+  promptResult.test.js       5
+  prompts.test.js            8
+  setReportTag.test.js       8
+  tagService.test.js        16
+  templates.test.js         18
+  validateSettings.test.js   7
 
 Coverage by type:
   Happy Path   — every exported function/handler with standard inputs
-  Edge Cases   — null/undefined/empty, boundaries (counts 4/5/25/26, months 0/1/12/13), missing settings, malformed URLs
-  Error Handling — invalid prompt inputs, filter/find rejections routed to alertError, failed setSetting keeps old cache
-  Regression   — labeled cases for prior-phase fixes (see .md report)
+  Edge Cases   — null/undefined/empty, boundaries (counts 4/5/25/26, months 0/1/12/13), missing settings, malformed URLs, pipe/newline titles, invalid dates, array/scalar prompt shapes
+  Error Handling — invalid prompt inputs, filter/find rejections routed to stable alertError, failed/missing setSetting, replaceSelection false/missing/throwing, tag API failures
+  Regression   — labeled cases for prior-phase fixes and the ds.md audit findings (see .md report)
 
-Regression cases verified:
+Regression cases verified (current + ds.md audit):
   - Untagged-first sort comparator (refactor #4)
   - Notes-count pattern accepts 20/21/25 (refactor #5)
   - Garbage jot setting falls back to 5 (refactor #6)
   - Decide no-UUID abort, no tag mutations (refactor #1)
   - Decide missing-target abort before mutations (refactor #2)
-  - Handler try/catch alertError, setSetting cache-on-success (#3)
+  - Handler try/catch alertError; failed setSetting does not fake a save (#3)
   - findOrCreateNote null re-lookup fallback (refactor #8)
   - Markdown escaping of note names/comments/tags (security W1/W2)
-  - Decide tag picker -> settings mirror enables Decide (integration)
+  - Decide tag picker -> settings write-through enables Decide (integration)
   - Decide report-note tag guard (0-reports + configured tags)
+  - No-Decision select option enables retag-only path (BUG-01)
+  - Daily-jot uses the supplied note UUID (BUG-02)
+  - Report delivery precedes inbox tagging; replacement fallback (BUG-03/BUG-22)
+  - One combined filterNotes request (BUG-04/IMP-02)
+  - Settings write-through, no module cache, explicit missing-setSetting error (BUG-05)
+  - Local-clock report filenames (BUG-06)
+  - Table pipes/newlines escaped; formatted report dates (BUG-07/BUG-08)
+  - Checkbox undefined handling; prompt/tag shape normalization (BUG-09/BUG-10)
+  - Empty Decide selection abort; report-note target refusal (BUG-12/EDGE-13)
+  - Hierarchy-aware tag filters; anchored/lowercased UUIDs (BUG-13/BUG-14)
+  - Invalid dates skipped, friendly empty pivot, numeric year order (BUG-15/BUG-16/EDGE-10)
+  - Tag API booleans surfaced as failures (BUG-17)
+  - Trimmed inputs, hardened limitNotes, Jot count clamp (EDGE-01/02/03)
+  - Stable user-facing error message (IMP-15)
 
 Notes:
-  - No jest suite existed for this plugin before this phase; all files generated new (mock-only, no live Amplenote integration) — hence 9/10.
+  - All tests are mock-based (no live Amplenote integration); the host behaviors listed in CODE_DOCUMENTATION.md §6 still need a live-notebook check — hence 9/10.
   - Raw output: note-reviewer.test.log. Rich report: note-reviewer.test.md.
   - Reminder: commit the test/ directory — it is the source of truth for verification before bundling.
+  - Next step: node esbuild.js 07.
