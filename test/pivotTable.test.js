@@ -33,9 +33,18 @@ describe("buildPivotTable — Edge Cases", () => {
     expect(buildPivotTable([], "created")).toEqual({});
   });
 
-  test("invalid dates land under a NaN bucket (characterized behavior)", () => {
-    const matrix = buildPivotTable([note("not-a-date")], "created");
-    expect(Object.keys(matrix)).toContain("NaN");
+  // Regression (BUG-15): invalid dates must not create a "NaN" bucket
+  test("skips notes with unparseable or missing dates", () => {
+    const matrix = buildPivotTable(
+      [
+        note("not-a-date"),
+        { created: undefined },
+        note("2024-01-15T12:00:00Z"),
+      ],
+      "created",
+    );
+    expect(Object.keys(matrix)).toEqual(["1"]);
+    expect(matrix).toEqual({ 1: { 2024: 1 } });
   });
 });
 
@@ -59,15 +68,25 @@ describe("generatePivotMarkdownTable — Happy Path", () => {
       "| Dec_12 | 0 | 0 |\n";
     expect(generatePivotMarkdownTable(pivot)).toBe(expected);
   });
+
+  // Regression (EDGE-10): years are ordered numerically
+  test("orders year columns numerically, not lexicographically", () => {
+    const out = generatePivotMarkdownTable({ 1: { 999: 1, 1000: 1 } });
+    expect(out.split("\n")[0]).toBe("| Month | 999 | 1000 |");
+  });
 });
 
 describe("generatePivotMarkdownTable — Edge Cases", () => {
-  test("renders a header-only table with zero rows for an empty pivot", () => {
-    const out = generatePivotMarkdownTable({});
-    const lines = out.split("\n");
-    expect(lines[0]).toBe("| Month |  |");
-    expect(lines[1]).toBe("|-------||");
-    expect(lines[2]).toBe("| Jan_1 |  |");
-    expect(lines[13]).toBe("| Dec_12 |  |");
+  // Regression (BUG-16): an empty pivot must not produce a malformed table
+  test("returns a friendly message for an empty pivot", () => {
+    expect(generatePivotMarkdownTable({})).toBe(
+      "_No notes found for the selected date field._",
+    );
+  });
+
+  test("returns the same message when month buckets have no years", () => {
+    expect(generatePivotMarkdownTable({ 1: {}, 2: {} })).toBe(
+      "_No notes found for the selected date field._",
+    );
   });
 });

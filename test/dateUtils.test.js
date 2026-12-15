@@ -13,12 +13,13 @@ describe("formatDateTime — Happy Path", () => {
 });
 
 describe("formatDateTime — Edge Cases", () => {
-  test("returns 'Invalid Date' for unparseable input", () => {
-    expect(formatDateTime("not-a-date")).toBe("Invalid Date");
+  // Regression (EDGE-04): missing/invalid timestamps use a readable fallback
+  test("returns 'Unknown' for unparseable input", () => {
+    expect(formatDateTime("not-a-date")).toBe("Unknown");
   });
 
-  test("returns 'Invalid Date' for undefined input", () => {
-    expect(formatDateTime(undefined)).toBe("Invalid Date");
+  test("returns 'Unknown' for undefined input", () => {
+    expect(formatDateTime(undefined)).toBe("Unknown");
   });
 });
 
@@ -39,14 +40,28 @@ describe("formatAuditDate — Happy Path", () => {
 });
 
 describe("buildTimestampedNoteName — Happy Path", () => {
-  test("builds Notes_Reviewer_<YYMMDD>_<HHMMSS> from the given instant (UTC date part)", () => {
-    const instant = new Date("2024-03-15T10:20:30.000Z");
-    const name = buildTimestampedNoteName(instant);
-    expect(name).toMatch(/^Notes_Reviewer_\d{6}_\d{6}$/);
-    expect(name.startsWith("Notes_Reviewer_240315_")).toBe(true);
+  // Regression (BUG-06): both parts come from the same (local) clock
+  test("builds Notes_Reviewer_<YYMMDD>_<HHMMSS> from local components", () => {
+    const instant = new Date(2024, 2, 15, 10, 20, 30);
+    expect(buildTimestampedNoteName(instant)).toBe(
+      "Notes_Reviewer_240315_102030",
+    );
+  });
+
+  test("uses the local date around midnight instead of the UTC date", () => {
+    const justAfterMidnight = new Date(2024, 2, 16, 0, 30, 0);
+    expect(buildTimestampedNoteName(justAfterMidnight)).toBe(
+      "Notes_Reviewer_240316_003000",
+    );
   });
 
   test("defaults to the current date when no argument is given", () => {
     expect(buildTimestampedNoteName()).toMatch(/^Notes_Reviewer_\d{6}_\d{6}$/);
+  });
+
+  test("returns a stable name for an invalid Date", () => {
+    expect(buildTimestampedNoteName(new Date("not-a-date"))).toBe(
+      "Notes_Reviewer_unknown",
+    );
   });
 });

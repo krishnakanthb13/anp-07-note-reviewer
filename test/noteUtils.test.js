@@ -1,12 +1,14 @@
 import { jest } from "@jest/globals";
 import {
-  intersectByUuid,
   shuffleArray,
   sortByUntaggedFirst,
   limitNotes,
+  tagMatches,
+  normalizeTagName,
   filterByMonthYear,
   parseTagList,
   filterByTags,
+  selectNotes,
   isValidMonthYear,
   isValidNotesCount,
   isAmplenoteNoteUrl,
@@ -18,23 +20,6 @@ import {
 import { NOTE_URL_PREFIX, TAG_REPORTS } from "../lib/constants.js";
 
 const n = (uuid, extra = {}) => ({ uuid, ...extra });
-
-describe("intersectByUuid", () => {
-  test("keeps only notes present in both lists, preserving first-list order", () => {
-    const byTag = [n("a"), n("b"), n("c")];
-    const byGroup = [n("c"), n("a")];
-    expect(intersectByUuid(byTag, byGroup).map((x) => x.uuid)).toEqual([
-      "a",
-      "c",
-    ]);
-  });
-
-  test("returns [] when either list is empty", () => {
-    expect(intersectByUuid([], [n("a")])).toEqual([]);
-    expect(intersectByUuid([n("a")], [])).toEqual([]);
-    expect(intersectByUuid([], [])).toEqual([]);
-  });
-});
 
 describe("shuffleArray", () => {
   afterEach(() => jest.restoreAllMocks());
@@ -85,8 +70,9 @@ describe("sortByUntaggedFirst", () => {
 describe("limitNotes", () => {
   const notes = [n("1"), n("2"), n("3")];
 
-  test("slices to the requested count", () => {
+  test("slices to the requested count (trimmed)", () => {
     expect(limitNotes(notes, "2").map((x) => x.uuid)).toEqual(["1", "2"]);
+    expect(limitNotes(notes, " 2 ").map((x) => x.uuid)).toEqual(["1", "2"]);
   });
 
   test("returns the same array when count is falsy", () => {
@@ -95,9 +81,42 @@ describe("limitNotes", () => {
     expect(limitNotes(notes, undefined)).toBe(notes);
   });
 
-  test("non-numeric count yields [] (parseInt NaN slice semantics, characterized)", () => {
-    expect(limitNotes(notes, "abc")).toEqual([]);
-    expect(limitNotes(notes, "0")).toEqual([]);
+  // Regression (EDGE-02): non-numeric/zero/negative must not erase the list
+  test("non-numeric, zero and negative counts leave the list unchanged", () => {
+    expect(limitNotes(notes, "abc")).toBe(notes);
+    expect(limitNotes(notes, "0")).toBe(notes);
+    expect(limitNotes(notes, "-1")).toBe(notes);
+  });
+});
+
+describe("tagMatches", () => {
+  test("matches exact tags and child tags", () => {
+    expect(tagMatches(["work"], "work")).toBe(true);
+    expect(tagMatches(["work/project"], "work")).toBe(true);
+    expect(tagMatches(["work/project/deep"], "work")).toBe(true);
+  });
+
+  test("does not match unrelated prefixes", () => {
+    expect(tagMatches(["workshop"], "work")).toBe(false);
+    expect(tagMatches(["my-work/project"], "work")).toBe(false);
+  });
+
+  test("handles missing tags and empty queries", () => {
+    expect(tagMatches(undefined, "work")).toBe(false);
+    expect(tagMatches(["work"], "")).toBe(false);
+  });
+});
+
+describe("normalizeTagName", () => {
+  test("lowercases, trims and converts whitespace to dashes", () => {
+    expect(normalizeTagName(" My Tag ")).toBe("my-tag");
+    expect(normalizeTagName("WORK  project")).toBe("work-project");
+  });
+
+  test("handles null/undefined/numbers", () => {
+    expect(normalizeTagName(null)).toBe("");
+    expect(normalizeTagName(undefined)).toBe("");
+    expect(normalizeTagName(42)).toBe("42");
   });
 });
 
@@ -151,6 +170,11 @@ describe("parseTagList", () => {
     expect(parseTagList(null)).toEqual([]);
     expect(parseTagList(undefined)).toEqual([]);
   });
+
+  // Regression (EDGE-08): non-string scalars must not throw
+  test("coerces non-string scalars instead of throwing", () => {
+    expect(parseTagList(42)).toEqual(["42"]);
+  });
 });
 
 describe("filterByTags", () => {
@@ -160,6 +184,7 @@ describe("filterByTags", () => {
     n("3", { tags: [] }),
     n("4", {}),
     n("5", { tags: null }),
+    n("6", { tags: ["work/project"] }),
   ];
   const ids = (list) => list.map((x) => x.uuid);
 
@@ -168,11 +193,24 @@ describe("filterByTags", () => {
   });
 
   test("empty include imposes no restriction", () => {
-    expect(ids(filterByTags(notes, "", ""))).toEqual(["1", "2", "3", "4", "5"]);
+    expect(ids(filterByTags(notes, "", ""))).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+    ]);
   });
 
   test("exclude: drops notes carrying any excluded tag, keeps untagged/missing-tags notes", () => {
-    expect(ids(filterByTags(notes, "", "z"))).toEqual(["1", "3", "4", "5"]);
+    expect(ids(filterByTags(notes, "", "z"))).toEqual([
+      "1",
+      "3",
+      "4",
+      "5",
+      "6",
+    ]);
   });
 
   test("exclude wins over include when a note carries both", () => {
@@ -182,11 +220,89 @@ describe("filterByTags", () => {
   test("accepts array inputs", () => {
     expect(ids(filterByTags(notes, ["x"], []))).toEqual(["1"]);
   });
+
+  // Regression (BUG-13): parent tags match child tags
+  test("include/exclude honor the tag hierarchy", () => {
+    expect(ids(filterByTags(notes, "work", ""))).toEqual(["6"]);
+    expect(ids(filterByTags(notes, "", "work"))).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+  });
+});
+
+describe("selectNotes", () => {
+  const notes = [
+    n("a", {
+      created: "2024-01-15T12:00:00Z",
+      updated: "2024-01-15T12:00:00Z",
+      tags: ["x"],
+    }),
+    n("b", {
+      created: "2024-02-15T12:00:00Z",
+      updated: "2024-02-15T12:00:00Z",
+      tags: [],
+    }),
+    n("c", {
+      created: "2023-06-15T12:00:00Z",
+      updated: "2024-02-20T12:00:00Z",
+      tags: [],
+    }),
+    n("d", {
+      created: "2024-02-01T12:00:00Z",
+      updated: "2024-02-01T12:00:00Z",
+      tags: ["y"],
+    }),
+  ];
+  const ids = (list) => list.map((x) => x.uuid);
+
+  test("applies month-year, tag, untagged-first sort and limit in one pipeline", () => {
+    const out = selectNotes(notes, {
+      monthYear: "2-2024",
+      includeTags: "",
+      excludeTags: "y",
+      sortUntagged: true,
+      limit: "2",
+    });
+    // Month-year mode also shuffles (the original Report behavior), so only
+    // the selected set is deterministic here.
+    expect(ids(out).sort()).toEqual(["b", "c"]);
+  });
+
+  test("does not mutate the input array", () => {
+    const before = ids(notes);
+    selectNotes(notes, { lucky: true, sortUntagged: true });
+    expect(ids(notes)).toEqual(before);
+  });
+
+  test("lucky shuffles while preserving the element set", () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    const out = selectNotes(notes, { lucky: true });
+    expect(out.map((x) => x.uuid).sort()).toEqual(["a", "b", "c", "d"]);
+    jest.restoreAllMocks();
+  });
+
+  test("a month-year filter also shuffles a copy of the matches", () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    const out = selectNotes(notes, { monthYear: "2-2024" });
+    expect(out.map((x) => x.uuid).sort()).toEqual(["b", "c", "d"]);
+    jest.restoreAllMocks();
+  });
+
+  test("empty options return a new array with the same elements", () => {
+    const out = selectNotes(notes, {});
+    expect(out).not.toBe(notes);
+    expect(ids(out)).toEqual(ids(notes));
+  });
 });
 
 describe("isValidMonthYear / isValidNotesCount", () => {
-  test("month-year validation boundaries", () => {
+  test("month-year validation boundaries and trimming", () => {
     expect(isValidMonthYear("1-2024")).toBe(true);
+    expect(isValidMonthYear(" 12-2024 ")).toBe(true);
     expect(isValidMonthYear("12-2024")).toBe(true);
     expect(isValidMonthYear("13-2024")).toBe(false);
     expect(isValidMonthYear("")).toBe(false);
@@ -195,8 +311,8 @@ describe("isValidMonthYear / isValidNotesCount", () => {
   });
 
   // Regression (refactor #5)
-  test("notes-count validation accepts 5-25 including 20/21, rejects outside", () => {
-    for (const ok of ["5", "20", "21", "25"]) {
+  test("notes-count validation accepts 5-25 including 20/21, rejects outside and trims", () => {
+    for (const ok of ["5", "20", "21", "25", " 5 "]) {
       expect(isValidNotesCount(ok)).toBe(true);
     }
     for (const bad of ["4", "26", "", "abc"]) {
@@ -262,9 +378,15 @@ describe("isReportNote", () => {
   });
 });
 
-describe("escapeMarkdownText — Regression (security W1/W2)", () => {
-  test("escapes backslash, brackets and angle bracket", () => {
-    expect(escapeMarkdownText("a\\b[c]d<e")).toBe("a\\\\b\\[c\\]d\\<e");
+describe("escapeMarkdownText — Regression (security W1/W2, BUG-07)", () => {
+  test("escapes backslash, brackets, angle bracket and pipe", () => {
+    expect(escapeMarkdownText("a\\b[c]d<e|f")).toBe("a\\\\b\\[c\\]d\\<e\\|f");
+  });
+
+  test("flattens newlines so a table row/audit line stays on one line", () => {
+    expect(escapeMarkdownText("line1\nline2\r\nline3\rline4")).toBe(
+      "line1 line2 line3 line4",
+    );
   });
 
   test("leaves plain text unchanged", () => {
@@ -286,15 +408,37 @@ describe("extractUuidFromUrl", () => {
     expect(extractUuidFromUrl(`${NOTE_URL_PREFIX}${uuid}`)).toBe(uuid);
   });
 
-  test("matches uppercase UUIDs and returns them as-is", () => {
+  test("lowercases uppercase UUIDs", () => {
     const upper = uuid.toUpperCase();
-    expect(extractUuidFromUrl(`https://x.test/${upper}`)).toBe(upper);
+    expect(extractUuidFromUrl(`https://www.amplenote.com/notes/${upper}`)).toBe(
+      uuid,
+    );
   });
 
-  test("returns empty string when no UUID is present or href is falsy", () => {
+  test("allows section/query suffixes after the UUID", () => {
+    expect(extractUuidFromUrl(`${NOTE_URL_PREFIX}${uuid}#Section`)).toBe(uuid);
+    expect(
+      extractUuidFromUrl(`${NOTE_URL_PREFIX}${uuid}?highlightTaskUUID=x`),
+    ).toBe(uuid);
+  });
+
+  // Regression (BUG-14): only the complete /notes/<uuid> path segment counts
+  test("rejects task links, query-string UUIDs and non-UUID paths", () => {
+    expect(
+      extractUuidFromUrl(`https://www.amplenote.com/notes/tasks/${uuid}`),
+    ).toBe("");
+    expect(
+      extractUuidFromUrl(
+        `https://www.amplenote.com/notes/not-a-uuid?ref=${uuid}`,
+      ),
+    ).toBe("");
     expect(
       extractUuidFromUrl("https://www.amplenote.com/notes/not-a-uuid"),
     ).toBe("");
+    expect(extractUuidFromUrl("https://example.com/notes/" + uuid)).toBe("");
+  });
+
+  test("returns empty string for falsy/non-string input", () => {
     expect(extractUuidFromUrl(null)).toBe("");
     expect(extractUuidFromUrl(undefined)).toBe("");
     expect(extractUuidFromUrl("")).toBe("");

@@ -22,6 +22,10 @@ describe("constants — reviewer tag hierarchy", () => {
     ]);
   });
 
+  test("DECISION_TAGS is the Decide allowlist", () => {
+    expect(C.DECISION_TAGS).toEqual([C.TAG_KEEP, C.TAG_DISCARD, C.TAG_REVIEW]);
+  });
+
   test("REVIEW_TAGS_CSV source string is not exported (internal derivation only)", () => {
     expect(C.REVIEW_TAGS_CSV).toBeUndefined();
     expect(C.REVIEWER_TAG_ROOT).toBeUndefined();
@@ -44,8 +48,19 @@ describe("constants — filters, misc strings, settings keys", () => {
 
   test("defaults and setting keys", () => {
     expect(C.DEFAULT_NUMBER_OF_NOTES).toBe("5");
+    expect(C.MAX_NUMBER_OF_NOTES).toBe(25);
+    expect(C.JOT_SETTING_OPTIONS).toBe(
+      "Jot Option [Notes, Random, Sort, Default: count=5, random=true, sort=true]",
+    );
+    // Legacy fallback keys stay pinned for pre-combined installs
     expect(C.JOT_SETTING_NUMBER_OF_NOTES).toBe(
       "Jot Option [Number of Notes, Default: 5]",
+    );
+    expect(C.JOT_SETTING_GET_LUCKY).toBe(
+      "Jot Option [Select Random Notes, Default: true]",
+    );
+    expect(C.JOT_SETTING_SORT_UNTAGGED).toBe(
+      "Jot Option [Sort Untagged First, Default: true]",
     );
     expect(C.DECIDE_SETTING_REPORT_TAGS).toBe("Decide: Report Note Tag");
   });
@@ -80,6 +95,8 @@ describe("constants — alert messages", () => {
     expect(C.ALERT_DECISION_WITH_TAGS).toContain(
       "Review Decision should not be selected",
     );
+    expect(C.ALERT_NO_DECISION).toContain("No Decision or Tags were selected");
+    expect(C.ALERT_TARGET_IS_REPORT).toContain("Review report note");
   });
 });
 
