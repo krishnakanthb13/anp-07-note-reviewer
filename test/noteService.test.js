@@ -15,10 +15,10 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 
 // Factory: only app.* methods noteService calls.
 function makeApp(overrides = {}) {
-  const byTag = overrides.byTag ?? [];
-  const byGroup = overrides.byGroup ?? [];
+  const reviewable = overrides.reviewable ?? [{ uuid: "a" }, { uuid: "b" }];
   return {
-    filterNotes: jest.fn(async (arg) => clone(arg.tag ? byTag : byGroup)),
+    filterNotes:
+      overrides.filterNotes ?? jest.fn(async () => clone(reviewable)),
     createNote: jest.fn(async () => "created-uuid-1"),
     findNote:
       overrides.findNote ??
@@ -29,47 +29,54 @@ function makeApp(overrides = {}) {
 }
 
 describe("fetchReviewableNotes — Happy Path", () => {
-  test("intersects tag-filtered and group-filtered notes by uuid", async () => {
-    const a = { uuid: "a" };
-    const b = { uuid: "b" };
-    const c = { uuid: "c" };
-    const app = makeApp({ byTag: [a, b], byGroup: [b, c] });
-    const out = await fetchReviewableNotes(app);
-    expect(out.map((x) => x.uuid)).toEqual(["b"]);
-  });
-
-  test("invokes both filters with the exact reviewer filters", async () => {
+  // Regression (BUG-04/IMP-02): one combined filter call, no intersection
+  test("uses a single filter request with both criteria", async () => {
     const app = makeApp();
     await fetchReviewableNotes(app);
-    expect(app.filterNotes).toHaveBeenCalledTimes(2);
-    expect(app.filterNotes.mock.calls[0][0]).toEqual({
+    expect(app.filterNotes).toHaveBeenCalledTimes(1);
+    expect(app.filterNotes).toHaveBeenCalledWith({
       tag: FILTER_TAG_EXCLUDING_REVIEWER,
-    });
-    expect(app.filterNotes.mock.calls[1][0]).toEqual({
       group: FILTER_GROUP_PLUGIN,
     });
+  });
+
+  test("returns the API result as-is", async () => {
+    const reviewable = [{ uuid: "a" }, { uuid: "b" }];
+    const app = makeApp({ reviewable });
+    await expect(fetchReviewableNotes(app)).resolves.toEqual(reviewable);
   });
 });
 
 describe("fetchReviewableNotes — Edge Cases", () => {
-  test("returns [] when intersection is empty", async () => {
-    const app = makeApp({ byTag: [{ uuid: "a" }], byGroup: [{ uuid: "b" }] });
+  test("returns [] when the filter matches nothing", async () => {
+    const app = makeApp({ reviewable: [] });
     await expect(fetchReviewableNotes(app)).resolves.toEqual([]);
+  });
+
+  test("propagates filter failures to the handler error boundary", async () => {
+    const app = makeApp({
+      filterNotes: jest.fn(async () => {
+        throw new Error("filter boom");
+      }),
+    });
+    await expect(fetchReviewableNotes(app)).rejects.toThrow("filter boom");
   });
 });
 
 describe("createNoteWithContent — Happy Path", () => {
-  test("creates the note first, then inserts content into it, returns uuid", async () => {
+  // Regression (BUG-23): uses app.insertNoteContent, not the legacy alias
+  test("creates the note first, then inserts content with the current API", async () => {
     const app = makeApp();
     const uuid = await createNoteWithContent(app, "Name", ["t"], "TEXT");
     expect(uuid).toBe("created-uuid-1");
     expect(app.createNote).toHaveBeenCalledWith("Name", ["t"]);
-    expect(app.insertContent).toHaveBeenCalledWith(
+    expect(app.insertNoteContent).toHaveBeenCalledWith(
       { uuid: "created-uuid-1" },
       "TEXT",
     );
+    expect(app.insertContent).not.toHaveBeenCalled();
     expect(app.createNote.mock.invocationCallOrder[0]).toBeLessThan(
-      app.insertContent.mock.invocationCallOrder[0],
+      app.insertNoteContent.mock.invocationCallOrder[0],
     );
   });
 });
