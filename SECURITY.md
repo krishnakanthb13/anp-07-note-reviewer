@@ -32,7 +32,7 @@ Scope: `note-reviewer.js`, `lib/` (api, features, ui, utils, constants), `build/
 - Partial tag failures: `addNoteTag`/`removeNoteTag` boolean results are inspected and surfaced to the user instead of being reported as success.
 - Error handling does not leak beyond the user: handler `try/catch` routes failures to `alertError`, which logs the raw error to the console and shows a stable "Operation failed. Please try again." message.
 - Dependencies: the plugin bundles zero third-party runtime code (esbuild inlines `lib/` only; no package imports). Root `npm audit`: 0 critical, 0 high; the moderate advisories are all in Jest dev tooling and are not shipped in this plugin's bundle.
-- Build artifact (`build/note-reviewer.compiled.js`) scanned with the same secret/dangerous-API patterns: clean, and rebuilt from the current source (37,708 bytes).
+- Build artifact (`build/note-reviewer.compiled.js`) scanned with the same secret/dangerous-API patterns: clean, and rebuilt from the current source (37,912 bytes).
 
 ## Residual Risks / Accepted Behavior
 

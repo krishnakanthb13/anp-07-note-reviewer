@@ -36,6 +36,12 @@ const plugin = {
       run: handleDecide,
     },
   },
+  /**
+   * Reports invalid plugin settings when they are saved.
+   * @param {object} app
+   * @param {object} settings
+   * @returns {Array<string>|undefined} error strings, or undefined when valid
+   */
   validateSettings(app, settings) {
     return validatePluginSettings(settings);
   },

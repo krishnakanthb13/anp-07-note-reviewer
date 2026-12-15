@@ -2,10 +2,12 @@
 
 A three-step, human-in-the-loop workflow for periodically reviewing your whole notebook: **Analyze** note-taking trends → **Report** a shortlist → **Decide** keep / discard / review on each note, with a written audit trail.
 
+**▶️ Watch the walkthrough:** https://youtu.be/F6EW7igjY0w
+
 ## ⚡ Quick Start
 
 1. Build the single-file plugin: from the repo root, `node esbuild.js 07` → output `build/note-reviewer.compiled.js`.
-2. In Amplenote, create a plugin note (see Installation below for the metadata table), paste the compiled code into its JavaScript block, and enable the plugin.
+2. In Amplenote, create a plugin note (see Installation below for the metadata table), paste the compiled code into its JavaScript block, and enable the plugin. Or install directly from the Amplenote plugins page: https://www.amplenote.com/plugins/8KDWax9RAQ9g41HgnR3f7aRK.
 3. Run **Analyze** once to create a report note, then **Report** and **Decide** from inside that note. Full how-tos under Usage.
 
 ## 📦 Installation Guide
